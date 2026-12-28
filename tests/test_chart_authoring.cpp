@@ -471,9 +471,9 @@ private slots:
         const auto id=kept->chartId();layer->select(id);
         QSignalSpy changed(layer,&ChartLayer::selectionChanged);QSignalSpy listed(layer,&ChartLayer::listed);
         // A change of the chart itself and a change elsewhere both list again.
-        window.submit({{"action","chart_update"},{"chart_id",overlayNamed(layer,"Other")->chartId()},{"name","Renamed"}});
+        QVERIFY(applied(window,opened,{{"action","chart_update"},{"chart_id",overlayNamed(layer,"Other")->chartId()},{"name","Renamed"}}));
         QTRY_VERIFY_WITH_TIMEOUT(overlayNamed(layer,"Renamed"),10000);
-        window.submit({{"action","chart_update"},{"chart_id",id},{"offset",QJsonObject{{"x",12},{"y",6}}}});
+        QVERIFY(applied(window,opened,{{"action","chart_update"},{"chart_id",id},{"offset",QJsonObject{{"x",12},{"y",6}}}}));
         QTRY_COMPARE_WITH_TIMEOUT(layer->chart(id)["offset"].toObject()["x"].toInt(),12,10000);
         QVERIFY(listed.count()>=2);
         QCOMPARE(layer->selectedChart(),id);QVERIFY(layer->overlay(id)->selected());QVERIFY(!overlayNamed(layer,"Renamed")->selected());
@@ -486,7 +486,7 @@ private slots:
         QSignalSpy changed(layer,&ChartLayer::selectionChanged);
         // The signal comes once the chart's overlay is gone.
         int overlaysAtSignal=-1;connect(layer,&ChartLayer::selectionChanged,this,[&]{overlaysAtSignal=int(layer->overlays().size());});
-        window.submit({{"action","undo"}});
+        QVERIFY(applied(window,opened,{{"action","undo"}}));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),0,10000);
         QCOMPARE(layer->selectedChart(),QString());QCOMPARE(changed.count(),1);QCOMPARE(changed[0][0].toString(),QString());
         QCOMPARE(overlaysAtSignal,0);
@@ -494,7 +494,7 @@ private slots:
         QCOMPARE(window.focusWidget(),grid);
     }
     void selectionClearsOnSheetSwitch() {
-        CHART_WINDOW;window.submit({{"action","sheet_add"},{"name","Other"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        CHART_WINDOW;QVERIFY(applied(window,opened,{{"action","sheet_add"},{"name","Other"}}));
         QVERIFY(addChart(window,opened,"First",2,4));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         const auto id=overlay->chartId();layer->select(id);QCOMPARE(layer->selectedChart(),id);
@@ -520,7 +520,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),3,5000);
         const auto a=overlayNamed(layer,"A")->chartId(),b=overlayNamed(layer,"B")->chartId(),c=overlayNamed(layer,"C")->chartId();
         // Put A on top: the z order is then B, C, A.
-        window.submit({{"action","chart_update"},{"chart_id",a},{"z",50}});
+        QVERIFY(applied(window,opened,{{"action","chart_update"},{"chart_id",a},{"z",50}}));
         QTRY_COMPARE_WITH_TIMEOUT(layer->chart(a)["z"].toInt(),50,10000);
         QCOMPARE(layer->selectedChart(),QString());
         layer->selectNext(1);QCOMPARE(layer->selectedChart(),b);QCOMPARE(window.focusWidget(),layer->overlay(b));
@@ -547,15 +547,15 @@ private slots:
         QCOMPARE(iface->text(QAccessible::Description),QString("Line chart, titled Units by month, 2 series"));
         QVERIFY(iface->state().focusable);
         // A rename is read again with the catalog.
-        window.submit({{"action","chart_update"},{"chart_id",plain->chartId()},{"name","Renamed"}});
+        QVERIFY(applied(window,opened,{{"action","chart_update"},{"chart_id",plain->chartId()},{"name","Renamed"}}));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlay(plain->chartId())->accessibleName(),QString("Chart: Renamed"),10000);
     }
     void brokenChartCanBeSelected() {
-        CHART_WINDOW;window.submit({{"action","sheet_add"},{"name","Data"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        CHART_WINDOW;QVERIFY(applied(window,opened,{{"action","sheet_add"},{"name","Data"}}));
         QVERIFY(addChart(window,opened,"Broken chart",2,3,0,0,320,200,"Data"));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
         auto *tabs=window.findChild<QTabBar *>("sheets");tabs->setCurrentIndex(1);QCOMPARE(tabs->tabText(1),QString("Data"));
-        const int before=opened.count();window.submit({{"action","sheet_delete"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+1,10000);
+        QVERIFY(applied(window,opened,{{"action","sheet_delete"}}));
         QTRY_VERIFY_WITH_TIMEOUT(overlayNamed(layer,"Broken chart") && overlayNamed(layer,"Broken chart")->placeholder().contains("source"),5000);
         auto *broken=overlayNamed(layer,"Broken chart");QTRY_VERIFY_WITH_TIMEOUT(broken->isVisible(),5000);
         const auto reason=ChartSpec::stateReason(layer->chart(broken->chartId()));QVERIFY(!reason.isEmpty());
@@ -593,13 +593,12 @@ private slots:
         QCoreApplication::sendEvent(overlay,&enter);QVERIFY(!enter.isAccepted());
         QTest::keyClick(overlay,Qt::Key_Return);QTest::keyClick(overlay,Qt::Key_Enter);QCOMPARE(edit.count(),0);
         // A focused chart that goes, selected or not, gives the grid the focus.
-        window.submit({{"action","undo"}});QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),0,10000);
+        QVERIFY(applied(window,opened,{{"action","undo"}}));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),0,10000);
         QCOMPARE(window.focusWidget(),grid);
     }
     void projectedViewDeselects() {
         CHART_WINDOW;
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","3"}},QJsonObject{{"row",2},{"col",1},{"source","1"}},QJsonObject{{"row",3},{"col",1},{"source","2"}}}}});
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QVERIFY(applied(window,opened,{{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","3"}},QJsonObject{{"row",2},{"col",1},{"source","1"}},QJsonObject{{"row",3},{"col",1},{"source","2"}}}}}));
         QVERIFY(addChart(window,opened,"Listed",2,3));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
         auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         QTest::mouseClick(overlay,Qt::LeftButton,Qt::NoModifier,QPoint(20,20));QCOMPARE(window.focusWidget(),overlay);
@@ -611,7 +610,7 @@ private slots:
     }
     void formatPainterClicksThroughCharts() {
         CHART_WINDOW;const QJsonObject bold{{"bold",true}};
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","x"},{"style",bold}}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QVERIFY(applied(window,opened,{{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","x"},{"style",bold}}}}}));
         QVERIFY(addChart(window,opened,"Covering",3,3,0,0,400,300));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         auto *area=overlay->parentWidget();const QPoint point(grid->columnViewportPosition(3)+5,grid->rowViewportPosition(3)+5);
@@ -749,8 +748,7 @@ private slots:
     }
     void insertWithoutNumericDataShowsTheReason() {
         CHART_WINDOW;
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","a"}},QJsonObject{{"row",2},{"col",1},{"source","b"}},QJsonObject{{"row",1},{"col",2},{"source","c"}}}}});
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QVERIFY(applied(window,opened,{{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","a"}},QJsonObject{{"row",2},{"col",1},{"source","b"}},QJsonObject{{"row",1},{"col",2},{"source","c"}}}}}));
         selectCells(grid,model,0,0,1,1);
         QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
         window.findChild<QAction *>("insertChartAction")->trigger();
@@ -795,8 +793,7 @@ private slots:
             return;
         }
         CHART_WINDOW;
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","3"}},QJsonObject{{"row",2},{"col",1},{"source","1"}},QJsonObject{{"row",3},{"col",1},{"source","2"}}}}});
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QVERIFY(applied(window,opened,{{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","3"}},QJsonObject{{"row",2},{"col",1},{"source","1"}},QJsonObject{{"row",3},{"col",1},{"source","2"}}}}}));
         QVERIFY(addChart(window,opened,"Existing",2,4));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
         auto *insert=window.findChild<QAction *>("insertChartAction"),*next=window.findChild<QAction *>("selectNextChartAction"),*previous=window.findChild<QAction *>("selectPreviousChartAction");
         QTRY_VERIFY_WITH_TIMEOUT(insert->isEnabled() && next->isEnabled() && previous->isEnabled(),5000);
@@ -809,7 +806,7 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+1,10000);QVERIFY(model->projected());
         } else if(mode=="busy") {
             // An operation in flight; the checks below run before it answers.
-            window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",6},{"col",1},{"source","9"}}}}});selectable=true;
+            QVERIFY(!window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",6},{"col",1},{"source","9"}}}}}).isEmpty());selectable=true;
         } else {
             window.findChild<QAction *>("relationalWorkbenchAction")->trigger();
         }
@@ -834,7 +831,7 @@ private slots:
     void insertAnchorsOnTheSelectionInTheLastColumn() {
         CHART_WINDOW;const int last=model->columnCount();QVERIFY(last>2);
         QJsonArray cells;for(int row=1;row<=3;++row){cells.append(QJsonObject{{"row",row},{"col",last-1},{"source","Item "+QString::number(row)}});cells.append(QJsonObject{{"row",row},{"col",last},{"source",QString::number(row*10)}});}
-        window.submit({{"action","edit"},{"cells",cells}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QVERIFY(applied(window,opened,{{"action","edit"},{"cells",cells}}));
         selectCells(grid,model,0,last-2,2,last-1);
         window.findChild<QAction *>("insertChartAction")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(!layer->selectedChart().isEmpty(),10000);
@@ -1184,7 +1181,7 @@ private slots:
     }
     // A sheet switch while a chart has the keyboard gives it to the grid.
     void sheetSwitchGivesAFocusedChartsFocusToTheGrid() {
-        CHART_WINDOW;window.submit({{"action","sheet_add"},{"name","Other"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        CHART_WINDOW;QVERIFY(applied(window,opened,{{"action","sheet_add"},{"name","Other"}}));
         QVERIFY(addChart(window,opened,"First",2,4));activate(window);
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         QTest::mouseClick(overlay,Qt::LeftButton,Qt::NoModifier,QPoint(20,20));QCOMPARE(QApplication::focusWidget(),static_cast<QWidget *>(overlay));
@@ -1258,12 +1255,26 @@ private slots:
         QCOMPARE(ordered.count(),2);QCOMPARE(ordered[1][1].toString(),QString("back"));
         QTRY_VERIFY_WITH_TIMEOUT(z(lower)<z(upper),10000);QVERIFY(above(upper,lower));QCOMPARE(layer->selectedChart(),lower);
     }
+    // The window drops an operation while a refresh runs. The helpers name that, or wait when the test asks for it.
+    void helpersNameABusyWindowAndARefusal() {
+        CHART_WINDOW;auto *tabs=window.findChild<QTabBar *>("sheets");const QJsonObject data{{"action","sheet_add"},{"name","Data"}};
+        emit model->externalChange();QVERIFY(!tabs->isEnabled());
+        QCOMPARE(whyNotApplied(window,opened,data),QString("the window was busy before the operation"));
+        QVERIFY(applied(window,opened,data,IfBusy::Wait));QCOMPARE(tabs->count(),2);
+        emit model->externalChange();QVERIFY(!tabs->isEnabled());
+        QVERIFY(addChart(window,opened,"Added",2,3,0,0,320,200,"Data",{},IfBusy::Wait));
+        QTRY_VERIFY_WITH_TIMEOUT(overlayNamed(layer,"Added"),5000);
+        // A refusal comes with the service's code and message.
+        const auto refusal=whyNotApplied(window,opened,{{"action","chart_create"},{"name","Refused"},{"anchor",QJsonObject{{"row",2},{"col",3}}},{"offset",QJsonObject{{"x",0},{"y",0}}},
+                                                        {"size",QJsonObject{{"width",320},{"height",200}}},{"spec",chartSpec("Missing")}});
+        QVERIFY2(refusal.contains("SHEET_NOT_FOUND: Sheet does not exist"),qPrintable(refusal));
+    }
     void brokenChartCanBeMovedResizedAndDeleted() {
-        CHART_WINDOW;window.submit({{"action","sheet_add"},{"name","Data"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        CHART_WINDOW;QVERIFY(applied(window,opened,{{"action","sheet_add"},{"name","Data"}}));
         QVERIFY(addChart(window,opened,"Broken chart",2,3,0,0,320,200,"Data"));QVERIFY(addChart(window,opened,"Other",16,3,0,0,200,150));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),2,5000);
         auto *tabs=window.findChild<QTabBar *>("sheets");tabs->setCurrentIndex(1);QCOMPARE(tabs->tabText(1),QString("Data"));
-        const int before=opened.count();window.submit({{"action","sheet_delete"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+1,10000);
+        QVERIFY(applied(window,opened,{{"action","sheet_delete"}}));
         QTRY_VERIFY_WITH_TIMEOUT(overlayNamed(layer,"Broken chart") && overlayNamed(layer,"Broken chart")->placeholder().contains("source"),5000);
         auto *broken=overlayNamed(layer,"Broken chart");QTRY_VERIFY_WITH_TIMEOUT(broken->isVisible(),5000);
         const auto id=broken->chartId(),other=overlayNamed(layer,"Other")->chartId();auto *area=broken->parentWidget();
@@ -1416,7 +1427,7 @@ private slots:
         dock->toggleViewAction()->trigger();QVERIFY(!dock->isVisible());dock->toggleViewAction()->trigger();QVERIFY(dock->isVisible());
     }
     void panelSaysNoChartSelected() {
-        CHART_WINDOW;window.submit({{"action","sheet_add"},{"name","Other"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        CHART_WINDOW;QVERIFY(applied(window,opened,{{"action","sheet_add"},{"name","Other"}}));
         QVERIFY(addChart(window,opened,"Shown",2,4));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
         auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);const auto id=overlay->chartId();
         auto *dock=window.findChild<QDockWidget *>("chartDock");dock->toggleViewAction()->trigger();QVERIFY(dock->isVisible());
@@ -3189,18 +3200,42 @@ private:
     }
     // Labels in A2:A4, a series name in B1 and values in B2:B4, as chartSpec reads them.
     static bool fillChartData(MainWindow &window,QSignalSpy &opened) {
-        const auto before=opened.count();QJsonArray cells{QJsonObject{{"row",1},{"col",2},{"source","Sales"}}};
+        QJsonArray cells{QJsonObject{{"row",1},{"col",2},{"source","Sales"}}};
         for(int row=2;row<=4;++row){cells.append(QJsonObject{{"row",row},{"col",1},{"source","Item "+QString::number(row)}});cells.append(QJsonObject{{"row",row},{"col",2},{"source",QString::number(row*100)}});}
-        window.submit({{"action","edit"},{"cells",cells}});
-        for(int i=0;i<1000 && opened.count()==before;++i)QTest::qWait(10);
-        return opened.count()>before;
+        return applied(window,opened,{{"action","edit"},{"cells",cells}});
     }
-    // Submits an operation and waits for the window to accept the new state.
-    static bool applied(MainWindow &window,QSignalSpy &opened,const QJsonObject &operation) {
-        const auto before=opened.count();
-        if(window.submit(operation).isEmpty())return false;
-        for(int i=0;i<1000 && opened.count()==before;++i)QTest::qWait(10);
-        return opened.count()>before;
+    // What a helper does when the window is busy before its operation. The window drops an operation then, and a test
+    // that did not cause this has found a refresh that nobody asked for. Only a test that did cause it waits.
+    enum class IfBusy { Fail, Wait };
+    // Why an operation did not reach the workbook and the window at once, or empty when it did. Any refresh emits
+    // workbookReady, so this follows the receipt of the operation itself and then the one refresh after it.
+    static QString whyNotApplied(MainWindow &window,QSignalSpy &opened,const QJsonObject &operation,IfBusy busy=IfBusy::Fail) {
+        // The sheet tabs are disabled only while the window is busy, also when another page covers the sheets.
+        auto *tabs=window.findChild<QTabBar *>("sheets");
+        if(busy==IfBusy::Fail && !tabs->isEnabled())return "the window was busy before the operation";
+        if(!QTest::qWaitFor([&]{return tabs->isEnabled();},5000))return "the window stayed busy for 5 s";
+        QString id;QJsonObject receipt;qsizetype atReceipt=0;QObject context;const auto before=opened.count();
+        // Only the first receipt counts: an unknown outcome is a failure here, also when the window finds the answer later.
+        connect(&window,&MainWindow::operationReceipt,&context,[&](const QJsonObject &reply){
+            if(receipt.isEmpty() && reply["operation_id"].toString()==id){receipt=reply;atReceipt=opened.count();}});
+        id=window.submit(operation);
+        if(id.isEmpty())return "the window did not accept it";
+        // The window itself gives up on an answer after 15 s and then reports an unknown outcome.
+        if(!QTest::qWaitFor([&]{return !receipt.isEmpty();},16000))return "no receipt in 16 s";
+        if(receipt["outcome"]!="committed")
+            return QString("outcome %1, %2: %3").arg(receipt["outcome"].toString(),receipt["code"].toString("no code"),receipt["message"].toString());
+        if(atReceipt!=before)return "another refresh ran before its receipt";
+        if(!QTest::qWaitFor([&]{return opened.count()>atReceipt;},10000))return "committed, but the window did not refresh in 10 s";
+        return {};
+    }
+    // Submits an operation and waits for the window to accept the new state. A failure gives its reason first; the
+    // caller's own check then names the line.
+    static bool applied(MainWindow &window,QSignalSpy &opened,const QJsonObject &operation,IfBusy busy=IfBusy::Fail) {
+        const auto problem=whyNotApplied(window,opened,operation,busy);
+        if(problem.isEmpty())return true;
+        const auto text=QString("%1 was not applied: %2. Status: %3. Issues: %4").arg(operation["action"].toString(),problem,statusText(window),issuesText(window).simplified());
+        QTest::qFail(qPrintable(text),__FILE__,__LINE__);
+        return false;
     }
     static QJsonObject syncRequest(RestClient *client,const QString &path,const QJsonObject &body) {
         auto response=std::make_shared<QJsonObject>();auto done=std::make_shared<bool>(false);
@@ -3255,12 +3290,9 @@ private:
     // Creates a chart on the current sheet through the service and waits for
     // the window to accept the new state.
     static bool addChart(MainWindow &window,QSignalSpy &opened,const QString &name,int row,int col,int x=0,int y=0,int width=320,int height=200,
-                         const QString &source="Sheet1",const QJsonObject &spec={}) {
-        const auto before=opened.count();
-        window.submit({{"action","chart_create"},{"name",name},{"anchor",QJsonObject{{"row",row},{"col",col}}},{"offset",QJsonObject{{"x",x},{"y",y}}},
-                       {"size",QJsonObject{{"width",width},{"height",height}}},{"spec",spec.isEmpty()?chartSpec(source):spec}});
-        for(int i=0;i<1000 && opened.count()==before;++i)QTest::qWait(10);
-        return opened.count()>before;
+                         const QString &source="Sheet1",const QJsonObject &spec={},IfBusy busy=IfBusy::Fail) {
+        return applied(window,opened,{{"action","chart_create"},{"name",name},{"anchor",QJsonObject{{"row",row},{"col",col}}},{"offset",QJsonObject{{"x",x},{"y",y}}},
+                                      {"size",QJsonObject{{"width",width},{"height",height}}},{"spec",spec.isEmpty()?chartSpec(source):spec}},busy);
     }
     // Makes the 0-based rectangle the grid's one selection, current cell at its top-left.
     static void selectCells(QTableView *grid,SheetModel *model,int top,int left,int bottom,int right) {
