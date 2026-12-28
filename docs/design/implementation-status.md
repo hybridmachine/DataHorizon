@@ -4,6 +4,39 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 27, 2026 service efficiency
+
+The [service efficiency plan](service-efficiency-plan.md) is carried out. The service does the same work with fewer instructions. With the same SQLite, results, limits, REST answers and native files did not change. The SQLite 3.55.0 of the app has [two new limits](#december-27-2026-sqlite-3550-in-the-macos-app).
+
+| Work | Fewer instructions |
+| --- | ---: |
+| Recalculate a chain of 10,000 formulas | 26% |
+| 100 cached grid reads of 500 cells | 25% |
+| Sort 10,000 rows in a list job | 33% |
+| Export 100,000 cells to XLSX | 38% |
+
+- **Recalculation** reads the cells of a column in blocks of 64 rows, reads each formula once and saves results in sets.
+- **Grid reads** encode their cells once. **List jobs** lock their private copy once. **XLSX export** writes plain numbers directly.
+- **Errors keep less memory.** A stored error such as `#N/A` also kept the cells that its formula had read. One test workbook took 791 MiB and now takes 180 MiB.
+- **A stop signal always stops the service.** Before, it could be lost, and the service ran on.
+
+**Known costs**
+
+- Formulas that each read two cells above each other, in a block of cells that nothing else reads, cost about twice as much as before.
+- With the SQLite 3.55.0 of the app, calls into SQLite need 3 to 7% more instructions, and writing a single row 11% more. With the Python of the app, the four kinds of work above still save 24 to 38%.
+- Some workbooks need more memory. One with formulas that read long texts took 91 and 92 MiB, before 68 and 75. [The plan](service-efficiency-plan.md#known-costs) lists the smaller costs.
+
+**Limits.** The private copy of a list job and its check have 5 seconds. For a workbook of 335 MB they took 1.1 to 4.6 s, depending on what else the Mac did, and such a job can fail. This limit is older than the plan.
+
+**Verification**, on an Apple M1 that other programs kept busy. [The plan](service-efficiency-plan.md#qualification) has the details.
+
+- The whole service suite, 3,806 tests, ran with Python 3.14.10 and with the Python of the app. Four and six tests missed a time limit, and passed when repeated, one of them only the second time. Python 3.11 ran on GitHub and passed.
+- All 20 desktop suites passed on this Mac. The last change came after that, and only the suite `desktop` ran again with it. On GitHub, one run of #266 ended with a crash in `python_workspace`, and another failed one test of `desktop`. #268 corrects the second. The crash most likely comes from the test, which read from an empty list. With #269 the test reports the reason instead of crashing, but why the list was empty on GitHub is not known. #269 is not part of the measured code.
+- The four qualification tools stayed within their limits for memory and edits in every run that finished. One target was missed: opening the large workbook after a direct edit took 5.0 and 5.2 s, and the target is 5 s. Four full runs stopped at a time limit, all with the new code: three list jobs on the large workbook, and one check of stored results after a direct edit. Repeated in turn, both versions needed the same work for these steps, and the old code also missed the limit of the opening.
+- The list job never stopped with the old code, in 11 runs. With the new code it stopped in 3 of 13. The copy and its check need the same CPU time in both, but the cause of the difference is not proven.
+- The highest memory of a service was 246.9 MiB of 256, while it recovered 100,000 formulas after a kill. The old code reached 241.9 MiB in the same series.
+- Windows and Linux were not measured.
+
 ## December 27, 2026 SQLite 3.55.0 in the macOS app
 
 The macOS app has its own SQLite 3.55.0. Before, it used 3.53.1, which its Python contains. People who run from source, and the Windows and Linux packages, still use the SQLite of their Python.
@@ -18,9 +51,9 @@ The macOS app has its own SQLite 3.55.0. Before, it used 3.53.1, which its Pytho
 **Verification**, on an Apple Silicon Mac that other programs kept busy:
 
 - The whole service suite ran once on the final runtime, in eight parts. Seven parts passed. In the other part, four tests missed a time limit. Each of them passed alone, two of them only when they were repeated.
-- One test in those seven parts waited an hour for a service that did not stop, until that service was ended by hand. The service had lost its stop signal, a rare fault that is older than this change and is fixed separately.
-- The package check passed on an app put together from an earlier build, not on a new build.
-- A candidate signed with Developer ID is not checked yet. macOS loads the module in a signed app only if both have the same team, and an ad hoc signature cannot show that.
+- One test in those seven parts waited an hour for a service that did not stop, until that service was ended by hand. The service had lost its stop signal, a rare fault that is older than this change. It is corrected, see above.
+- The package check passed on the installed app of a new build.
+- It also passed on a local copy signed with Developer ID, all 30 binaries with the hardened runtime. The service, the CLI, a Python handler and a plain script used SQLite 3.55.0. It was built before the correction of the stop signal. That copy was not notarized and not tried on a clean Mac.
 
 ## December 27, 2026 Excel shortcuts and Open Recent
 

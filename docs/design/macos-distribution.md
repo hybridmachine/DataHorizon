@@ -86,7 +86,10 @@ root. External SDK programs may still use their own supported Python to call
 REST. Ordinary direct SQLite remains a separate explicitly bypassing path.
 
 This is a development distribution baseline. The original Task 9 run had
-no valid signing identity. Developer ID signing, notarization
+no valid signing identity. On December 27, 2026 a local copy was signed with a
+Developer ID. All 30 binaries were signed, the app loaded its own SQLite 3.55.0 with
+the hardened runtime, and the package check passed. It was built before the correction
+of the stop signal. That copy was not notarized and not tried on a clean Mac. Notarization
 and actual clean-system acceptance remain pending. The artifact must include
 exact DataHorizon source, and `SOURCES.md` must link to the exact source of every
 bundled dependency next to the download.

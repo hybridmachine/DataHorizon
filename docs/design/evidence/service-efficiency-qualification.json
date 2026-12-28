@@ -1,0 +1,2746 @@
+{
+ "note": "Runs in the order after 1, before 1, after 2, before 2 and so on, with Python 3.14.10 and SQLite 3.54.1. service_instructions and service_cpu_s are the sums over all services of a run, read every 20 ms, so the last moments of a service can be missing. load_average_at_start is the load of the whole Mac.",
+ "commits": {
+  "before": "a09fa62aa4e2e2068fe118773578f3fe49203e79",
+  "after": "64425e38e290c32774c0b9382676331c3f96934b"
+ },
+ "failed_runs": [
+  {
+   "tool": "qualify_m3_m5",
+   "code": "after",
+   "run": 1,
+   "error": "list job: TIMEOUT before the first row was read"
+  },
+  {
+   "tool": "qualify_m3_m5",
+   "code": "after",
+   "run": 2,
+   "error": "list job: TIMEOUT before the first row was read"
+  },
+  {
+   "tool": "qualify_m3_m5",
+   "code": "after",
+   "run": "repeat under artificial load, see repeats.qualify_m3_m5",
+   "error": "list job: TIMEOUT before the first row was read; a trace shows the 5 seconds for the private copy and its check were passed"
+  },
+  {
+   "tool": "qualify_calculation",
+   "code": "after",
+   "run": 3,
+   "error": "direct edit: stored results were pending after the opening"
+  }
+ ],
+ "before": {
+  "qualify_calculation": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:37:13.268355+00:00",
+     "milestone": "Calculation Stage 5 (Full Qualification)",
+     "host": {
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "machine": "arm64",
+      "python": "3.14.10",
+      "sqlite": "3.54.1",
+      "end_load": [
+       4.036,
+       6.974,
+       8.75
+      ],
+      "os_cache_state": "warm/uncontrolled"
+     },
+     "fixture": {
+      "rows": 100000,
+      "cells": 1000003,
+      "formula_count": 100003,
+      "before_store_bytes": 73236480,
+      "after_store_bytes": 81543168,
+      "v9_growth_bytes": 8306688,
+      "v9_growth_pct": 11.34,
+      "seed_s": 6.651
+     },
+     "budgets": {
+      "open_budget_s": 5,
+      "open_within_budget": true,
+      "edit_ack_budget_ms": 100.0,
+      "edit1_within_budget": true,
+      "edit2_within_budget": true,
+      "service_rss_budget_mib": 256.0,
+      "max_service_rss_mib": 237.5,
+      "all_rss_within_budget": true
+     },
+     "chained_acceptance": {
+      "summary": {
+       "repeats": 3,
+       "open_verified_passes": 3,
+       "open_s_median": 3.227,
+       "warm_cached_viewport_ms_median": 32.0,
+       "edit1_ack_ms_median": 9.0,
+       "edit2_ack_ms_median": 2.0,
+       "first_visible_current_s_median": 0.3222,
+       "whole_chain_completion_s_median": 16.2274,
+       "service_peak_rss_mib_median": 127.2,
+       "service_peak_rss_mib_max": 131.83
+      },
+      "samples": [
+       {
+        "repeat": 1,
+        "start_load": [
+         6.091,
+         9.091,
+         9.829
+        ],
+        "open_s": 3.227,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 32.0,
+        "edit1_ack_ms": 9.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3183,
+        "whole_chain_completion_s": 15.4931,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 138231808,
+        "service_lifetime_peak_rss_mib": 131.83
+       },
+       {
+        "repeat": 2,
+        "start_load": [
+         5.718,
+         8.748,
+         9.683
+        ],
+        "open_s": 3.081,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 29.0,
+        "edit1_ack_ms": 8.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3222,
+        "whole_chain_completion_s": 16.2274,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 132677632,
+        "service_lifetime_peak_rss_mib": 126.53
+       },
+       {
+        "repeat": 3,
+        "start_load": [
+         5.775,
+         8.568,
+         9.596
+        ],
+        "open_s": 3.566,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 35.0,
+        "edit1_ack_ms": 9.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3651,
+        "whole_chain_completion_s": 18.4427,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 133382144,
+        "service_lifetime_peak_rss_mib": 127.2
+       }
+      ]
+     },
+     "sigkill_recovery": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_already_done_before_reopen": false,
+      "reopen_s": 3.235,
+      "open_to_complete_s": 22.591,
+      "last_row_value": 4799784,
+      "victim_peak_rss_bytes": null,
+      "recovery_peak_rss_bytes": 249036800,
+      "recovery_peak_rss_mib": 237.5
+     },
+     "direct_edit_closed": {
+      "rows": 100000,
+      "edited_row": 100000,
+      "reopen_s": 3.258,
+      "wait_affected_s": 1.099,
+      "unaffected_cells_verified_current": 20,
+      "expected_final_j": 4799825,
+      "service_lifetime_peak_rss_bytes": 100237312,
+      "service_lifetime_peak_rss_mib": 95.59
+     },
+     "structural_recalc": {
+      "rows": 100000,
+      "rows_insert_s": 20.263,
+      "recalc_completion_s": 27.127,
+      "expected_final_j": 4799775,
+      "service_lifetime_peak_rss_bytes": 101777408,
+      "service_lifetime_peak_rss_mib": 97.06
+     },
+     "expanding_prefix_sum": {
+      "rows": 2000,
+      "formula_count": 4003,
+      "file_bytes": 1957888,
+      "open_s": 0.126,
+      "edit_ack_ms": 36.0,
+      "first_visible_current_s": 0.0778,
+      "whole_column_completion_s": 15.5192,
+      "service_lifetime_peak_rss_bytes": 80478208,
+      "service_lifetime_peak_rss_mib": 76.75
+     },
+     "overflow_above_cap": {
+      "formulas": 150000,
+      "stored_formula_limit": 140000,
+      "index_cap_reached": true,
+      "indexed_formulas": 140000,
+      "open_s": 0.513,
+      "initial_wait_s": 22.571,
+      "edit_ack_ms": 7.0,
+      "post_edit_wait_s": 42.903,
+      "service_lifetime_peak_rss_bytes": 150503424,
+      "service_lifetime_peak_rss_mib": 143.53
+     }
+    },
+    "service_instructions": 1909935500000,
+    "service_cpu_s": 246.91,
+    "load_average_at_start": [
+     6.1,
+     9.1,
+     9.9
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T04:07:27.075842+00:00",
+     "milestone": "Calculation Stage 5 (Full Qualification)",
+     "host": {
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "machine": "arm64",
+      "python": "3.14.10",
+      "sqlite": "3.54.1",
+      "end_load": [
+       8.41,
+       9.842,
+       9.891
+      ],
+      "os_cache_state": "warm/uncontrolled"
+     },
+     "fixture": {
+      "rows": 100000,
+      "cells": 1000003,
+      "formula_count": 100003,
+      "before_store_bytes": 73236480,
+      "after_store_bytes": 81543168,
+      "v9_growth_bytes": 8306688,
+      "v9_growth_pct": 11.34,
+      "seed_s": 5.77
+     },
+     "budgets": {
+      "open_budget_s": 5,
+      "open_within_budget": true,
+      "edit_ack_budget_ms": 100.0,
+      "edit1_within_budget": true,
+      "edit2_within_budget": true,
+      "service_rss_budget_mib": 256.0,
+      "max_service_rss_mib": 241.92,
+      "all_rss_within_budget": true
+     },
+     "chained_acceptance": {
+      "summary": {
+       "repeats": 3,
+       "open_verified_passes": 3,
+       "open_s_median": 3.392,
+       "warm_cached_viewport_ms_median": 34.0,
+       "edit1_ack_ms_median": 10.0,
+       "edit2_ack_ms_median": 2.0,
+       "first_visible_current_s_median": 0.3518,
+       "whole_chain_completion_s_median": 16.156,
+       "service_peak_rss_mib_median": 118.75,
+       "service_peak_rss_mib_max": 131.67
+      },
+      "samples": [
+       {
+        "repeat": 1,
+        "start_load": [
+         5.67,
+         12.514,
+         10.702
+        ],
+        "open_s": 3.392,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 37.0,
+        "edit1_ack_ms": 12.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3604,
+        "whole_chain_completion_s": 17.4662,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 122683392,
+        "service_lifetime_peak_rss_mib": 117.0
+       },
+       {
+        "repeat": 2,
+        "start_load": [
+         5.406,
+         12.01,
+         10.562
+        ],
+        "open_s": 3.395,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 34.0,
+        "edit1_ack_ms": 10.0,
+        "edit2_ack_ms": 3.0,
+        "first_visible_current_s": 0.3518,
+        "whole_chain_completion_s": 15.7546,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 124518400,
+        "service_lifetime_peak_rss_mib": 118.75
+       },
+       {
+        "repeat": 3,
+        "start_load": [
+         5.127,
+         11.414,
+         10.389
+        ],
+        "open_s": 2.751,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 27.0,
+        "edit1_ack_ms": 7.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.2804,
+        "whole_chain_completion_s": 16.156,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 138067968,
+        "service_lifetime_peak_rss_mib": 131.67
+       }
+      ]
+     },
+     "sigkill_recovery": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_already_done_before_reopen": false,
+      "reopen_s": 3.815,
+      "open_to_complete_s": 23.751,
+      "last_row_value": 4799784,
+      "victim_peak_rss_bytes": null,
+      "recovery_peak_rss_bytes": 253673472,
+      "recovery_peak_rss_mib": 241.92
+     },
+     "direct_edit_closed": {
+      "rows": 100000,
+      "edited_row": 100000,
+      "reopen_s": 3.223,
+      "wait_affected_s": 1.001,
+      "unaffected_cells_verified_current": 20,
+      "expected_final_j": 4799825,
+      "service_lifetime_peak_rss_bytes": 100073472,
+      "service_lifetime_peak_rss_mib": 95.44
+     },
+     "structural_recalc": {
+      "rows": 100000,
+      "rows_insert_s": 13.558,
+      "recalc_completion_s": 16.059,
+      "expected_final_j": 4799775,
+      "service_lifetime_peak_rss_bytes": 112803840,
+      "service_lifetime_peak_rss_mib": 107.58
+     },
+     "expanding_prefix_sum": {
+      "rows": 2000,
+      "formula_count": 4003,
+      "file_bytes": 1941504,
+      "open_s": 0.094,
+      "edit_ack_ms": 26.0,
+      "first_visible_current_s": 0.0561,
+      "whole_column_completion_s": 10.6616,
+      "service_lifetime_peak_rss_bytes": 80592896,
+      "service_lifetime_peak_rss_mib": 76.86
+     },
+     "overflow_above_cap": {
+      "formulas": 150000,
+      "stored_formula_limit": 140000,
+      "index_cap_reached": true,
+      "indexed_formulas": 140000,
+      "open_s": 0.545,
+      "initial_wait_s": 22.497,
+      "edit_ack_ms": 45.0,
+      "post_edit_wait_s": 39.994,
+      "service_lifetime_peak_rss_bytes": 143704064,
+      "service_lifetime_peak_rss_mib": 137.05
+     }
+    },
+    "service_instructions": 1892345400000,
+    "service_cpu_s": 217.3,
+    "load_average_at_start": [
+     5.9,
+     12.8,
+     10.8
+    ]
+   }
+  ],
+  "benchmark": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:37:18.682352+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "architecture": "arm64",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "cpu_count": 8,
+     "transport": "authenticated loopback REST",
+     "formula_chains": {
+      "16": {
+       "samples": 100,
+       "median_ms": 0.699,
+       "p95_ms": 1.027,
+       "expected": 16,
+       "p95_target_ms": 150
+      },
+      "64": {
+       "samples": 100,
+       "median_ms": 0.66,
+       "p95_ms": 1.024,
+       "expected": 64,
+       "p95_target_ms": 150
+      },
+      "128": {
+       "samples": 100,
+       "median_ms": 0.667,
+       "p95_ms": 1.166,
+       "expected": 128,
+       "p95_target_ms": 150
+      },
+      "129": {
+       "samples": 100,
+       "median_ms": 0.656,
+       "p95_ms": 0.839,
+       "expected": 129,
+       "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+       "samples": 100,
+       "median_ms": 7.79,
+       "p95_ms": 17.304
+      }
+     },
+     "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+     ],
+     "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+     },
+     "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 4.916,
+      "p95_ms": 4.916
+     },
+     "os_cache_state": "uncontrolled",
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 3.794,
+      "p95_ms": 5.673
+     },
+     "distant_viewport": {
+      "samples": 100,
+      "median_ms": 2.841,
+      "p95_ms": 4.207
+     },
+     "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 4.692,
+      "p95_ms": 6.874
+     },
+     "dense_viewport": {
+      "samples": 100,
+      "median_ms": 13.122,
+      "p95_ms": 26.483
+     },
+     "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 2.609,
+      "p95_ms": 3.545
+     },
+     "database_bytes": 335732736,
+     "driver_peak_rss_bytes": 48087040,
+     "service_peak_rss_bytes": 126418944
+    },
+    "service_instructions": 79675500000,
+    "service_cpu_s": 14.44,
+    "load_average_at_start": [
+     4.1,
+     6.9,
+     8.7
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T04:02:19.072032+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "architecture": "arm64",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "cpu_count": 8,
+     "transport": "authenticated loopback REST",
+     "formula_chains": {
+      "16": {
+       "samples": 100,
+       "median_ms": 0.769,
+       "p95_ms": 1.53,
+       "expected": 16,
+       "p95_target_ms": 150
+      },
+      "64": {
+       "samples": 100,
+       "median_ms": 0.689,
+       "p95_ms": 1.164,
+       "expected": 64,
+       "p95_target_ms": 150
+      },
+      "128": {
+       "samples": 100,
+       "median_ms": 0.747,
+       "p95_ms": 1.234,
+       "expected": 128,
+       "p95_target_ms": 150
+      },
+      "129": {
+       "samples": 100,
+       "median_ms": 0.712,
+       "p95_ms": 1.577,
+       "expected": 129,
+       "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+       "samples": 100,
+       "median_ms": 6.928,
+       "p95_ms": 10.119
+      }
+     },
+     "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+     ],
+     "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+     },
+     "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 2.096,
+      "p95_ms": 2.096
+     },
+     "os_cache_state": "uncontrolled",
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 1.326,
+      "p95_ms": 2.094
+     },
+     "distant_viewport": {
+      "samples": 100,
+      "median_ms": 1.095,
+      "p95_ms": 1.57
+     },
+     "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 1.498,
+      "p95_ms": 3.717
+     },
+     "dense_viewport": {
+      "samples": 100,
+      "median_ms": 11.225,
+      "p95_ms": 20.081
+     },
+     "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 2.895,
+      "p95_ms": 4.984
+     },
+     "database_bytes": 340951040,
+     "driver_peak_rss_bytes": 42303488,
+     "service_peak_rss_bytes": 123584512
+    },
+    "service_instructions": 79885300000,
+    "service_cpu_s": 8.73,
+    "load_average_at_start": [
+     14.0,
+     16.0,
+     11.6
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T04:02:50.921025+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "architecture": "arm64",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "cpu_count": 8,
+     "transport": "authenticated loopback REST",
+     "formula_chains": {
+      "16": {
+       "samples": 100,
+       "median_ms": 0.591,
+       "p95_ms": 0.804,
+       "expected": 16,
+       "p95_target_ms": 150
+      },
+      "64": {
+       "samples": 100,
+       "median_ms": 0.576,
+       "p95_ms": 0.765,
+       "expected": 64,
+       "p95_target_ms": 150
+      },
+      "128": {
+       "samples": 100,
+       "median_ms": 0.586,
+       "p95_ms": 0.843,
+       "expected": 128,
+       "p95_target_ms": 150
+      },
+      "129": {
+       "samples": 100,
+       "median_ms": 0.588,
+       "p95_ms": 0.779,
+       "expected": 129,
+       "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+       "samples": 100,
+       "median_ms": 4.707,
+       "p95_ms": 6.081
+      }
+     },
+     "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+     ],
+     "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+     },
+     "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 2.676,
+      "p95_ms": 2.676
+     },
+     "os_cache_state": "uncontrolled",
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 1.145,
+      "p95_ms": 1.545
+     },
+     "distant_viewport": {
+      "samples": 100,
+      "median_ms": 0.99,
+      "p95_ms": 1.254
+     },
+     "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 1.201,
+      "p95_ms": 2.582
+     },
+     "dense_viewport": {
+      "samples": 100,
+      "median_ms": 7.205,
+      "p95_ms": 8.743
+     },
+     "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 2.13,
+      "p95_ms": 3.301
+     },
+     "database_bytes": 340918272,
+     "driver_peak_rss_bytes": 51593216,
+     "service_peak_rss_bytes": 126337024
+    },
+    "service_instructions": 79861300000,
+    "service_cpu_s": 7.13,
+    "load_average_at_start": [
+     9.5,
+     14.7,
+     11.3
+    ]
+   }
+  ],
+  "qualify_m3_m5": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:37:42.366731+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "python": "3.14.10",
+     "dataset": {
+      "native_bytes": 340148224,
+      "numeric_cells": 100000,
+      "formulas": 1000,
+      "long_text_cells": 280000,
+      "larger_than_256_mib": true
+     },
+     "calculation_store": {
+      "stored_results": 1000,
+      "precedent_rectangles": 1000,
+      "cached_reads": 1000,
+      "invalidated_results": 1,
+      "retained_results": 999,
+      "refreshed_first": 400002.0
+     },
+     "formula_range": {
+      "samples": 20,
+      "median_ms": 56.247,
+      "p95_ms": 72.47
+     },
+     "background_calculation_ms": 508.641,
+     "global_sort_100000_rows_ms": 8011.711,
+     "sorted_rows_verified": 100000,
+     "result_pages": {
+      "samples": 391,
+      "median_ms": 2.852,
+      "p95_ms": 4.995
+     },
+     "read_job_retained_disk": {
+      "snapshot_bytes": 340197376,
+      "journal_bytes": 6828032,
+      "other_bytes": 0,
+      "total_bytes": 347025408
+     },
+     "read_job_disk_after_release": {
+      "snapshot_bytes": 0,
+      "journal_bytes": 0,
+      "other_bytes": 0,
+      "total_bytes": 0
+     },
+     "edit_job_staged_disk": {
+      "snapshot_bytes": 0,
+      "journal_bytes": 1675264,
+      "other_bytes": 0,
+      "total_bytes": 1675264
+     },
+     "cancel_after_committed_cells": 1000,
+     "cancel_confirmation_ms": 10.654,
+     "resume_remaining_ms": 949.173,
+     "unique_committed_batches": 20,
+     "service_peak_rss_bytes": 74825728,
+     "limitations": [
+      "Fresh process and warm OS caches; no OS cache purge or compositor latency measurement.",
+      "The memory target applies to this single-workbook workload; no universal memory/latency guarantee.",
+      "Worker cancellation is cooperative at declared checkpoints; external side effects cannot be rolled back."
+     ]
+    },
+    "service_instructions": 107578700000,
+    "service_cpu_s": 16.78,
+    "load_average_at_start": [
+     4.2,
+     6.7,
+     8.6
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T04:03:27.867671+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "python": "3.14.10",
+     "dataset": {
+      "native_bytes": 340148224,
+      "numeric_cells": 100000,
+      "formulas": 1000,
+      "long_text_cells": 280000,
+      "larger_than_256_mib": true
+     },
+     "calculation_store": {
+      "stored_results": 1000,
+      "precedent_rectangles": 1000,
+      "cached_reads": 1000,
+      "invalidated_results": 1,
+      "retained_results": 999,
+      "refreshed_first": 400002.0
+     },
+     "formula_range": {
+      "samples": 20,
+      "median_ms": 21.123,
+      "p95_ms": 21.423
+     },
+     "background_calculation_ms": 321.65,
+     "global_sort_100000_rows_ms": 4562.594,
+     "sorted_rows_verified": 100000,
+     "result_pages": {
+      "samples": 391,
+      "median_ms": 2.491,
+      "p95_ms": 3.847
+     },
+     "read_job_retained_disk": {
+      "snapshot_bytes": 340541440,
+      "journal_bytes": 6828032,
+      "other_bytes": 0,
+      "total_bytes": 347369472
+     },
+     "read_job_disk_after_release": {
+      "snapshot_bytes": 0,
+      "journal_bytes": 0,
+      "other_bytes": 0,
+      "total_bytes": 0
+     },
+     "edit_job_staged_disk": {
+      "snapshot_bytes": 0,
+      "journal_bytes": 1675264,
+      "other_bytes": 0,
+      "total_bytes": 1675264
+     },
+     "cancel_after_committed_cells": 1000,
+     "cancel_confirmation_ms": 9.998,
+     "resume_remaining_ms": 724.826,
+     "unique_committed_batches": 20,
+     "service_peak_rss_bytes": 101466112,
+     "limitations": [
+      "Fresh process and warm OS caches; no OS cache purge or compositor latency measurement.",
+      "The memory target applies to this single-workbook workload; no universal memory/latency guarantee.",
+      "Worker cancellation is cooperative at declared checkpoints; external side effects cannot be rolled back."
+     ]
+    },
+    "service_instructions": 106499800000,
+    "service_cpu_s": 9.94,
+    "load_average_at_start": [
+     6.5,
+     13.4,
+     10.9
+    ]
+   }
+  ],
+  "cache_rss_benchmark": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:38:19.612939+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "limitations": [
+      "Native validation may warm SQLite pages before the first viewport; opening plus first read is the end-to-end metric.",
+      "Peak RSS/working set is per owned service process; no worker processes are active in this fixture.",
+      "Dataset-specific memory evidence is not a bound on all workbook shapes or multiple open engines."
+     ],
+     "dataset": {
+      "sparse_cells": 100000,
+      "long_text_cells": 270000,
+      "database_bytes": 323158016,
+      "larger_than_service_memory_target": true
+     },
+     "fresh_process_start_open_first_read": {
+      "samples": 100,
+      "median_ms": 3070.383,
+      "p95_ms": 4075.279
+     },
+     "fresh_process_first_viewport_only": {
+      "samples": 100,
+      "median_ms": 29.211,
+      "p95_ms": 53.704
+     },
+     "viewport_scope": [
+      269969,
+      1,
+      270000,
+      16
+     ],
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 1.67,
+      "p95_ms": 1.864
+     },
+     "service_peak_rss_bytes": 86081536,
+     "driver_peak_rss_bytes": 81215488,
+     "service_memory_target_bytes": 268435456,
+     "measured_service_within_target": true,
+     "os_cache_purge_before_every_fresh_sample": false,
+     "workbook_cache_preparation": {},
+     "cache_state": "uncontrolled OS caches"
+    },
+    "service_instructions": 2144549200000,
+    "service_cpu_s": 272.01,
+    "load_average_at_start": [
+     4.8,
+     6.6,
+     8.5
+    ]
+   }
+  ]
+ },
+ "after": {
+  "qualify_calculation": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:27:03.279887+00:00",
+     "milestone": "Calculation Stage 5 (Full Qualification)",
+     "host": {
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "machine": "arm64",
+      "python": "3.14.10",
+      "sqlite": "3.54.1",
+      "end_load": [
+       10.811,
+       8.704,
+       9.533
+      ],
+      "os_cache_state": "warm/uncontrolled"
+     },
+     "fixture": {
+      "rows": 100000,
+      "cells": 1000003,
+      "formula_count": 100003,
+      "before_store_bytes": 73236480,
+      "after_store_bytes": 80986112,
+      "v9_growth_bytes": 7749632,
+      "v9_growth_pct": 10.58,
+      "seed_s": 6.019
+     },
+     "budgets": {
+      "open_budget_s": 5,
+      "open_within_budget": true,
+      "edit_ack_budget_ms": 100.0,
+      "edit1_within_budget": true,
+      "edit2_within_budget": true,
+      "service_rss_budget_mib": 256.0,
+      "max_service_rss_mib": 246.86,
+      "all_rss_within_budget": true
+     },
+     "chained_acceptance": {
+      "summary": {
+       "repeats": 3,
+       "open_verified_passes": 3,
+       "open_s_median": 3.405,
+       "warm_cached_viewport_ms_median": 35.0,
+       "edit1_ack_ms_median": 10.0,
+       "edit2_ack_ms_median": 4.0,
+       "first_visible_current_s_median": 0.3628,
+       "whole_chain_completion_s_median": 11.3144,
+       "service_peak_rss_mib_median": 131.77,
+       "service_peak_rss_mib_max": 132.34
+      },
+      "samples": [
+       {
+        "repeat": 1,
+        "start_load": [
+         5.414,
+         7.003,
+         9.28
+        ],
+        "open_s": 2.837,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 28.0,
+        "edit1_ack_ms": 8.0,
+        "edit2_ack_ms": 3.0,
+        "first_visible_current_s": 0.2858,
+        "whole_chain_completion_s": 10.4102,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 138772480,
+        "service_lifetime_peak_rss_mib": 132.34
+       },
+       {
+        "repeat": 2,
+        "start_load": [
+         5.118,
+         6.856,
+         9.188
+        ],
+        "open_s": 3.405,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 35.0,
+        "edit1_ack_ms": 10.0,
+        "edit2_ack_ms": 6.0,
+        "first_visible_current_s": 0.3628,
+        "whole_chain_completion_s": 11.3144,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 138166272,
+        "service_lifetime_peak_rss_mib": 131.77
+       },
+       {
+        "repeat": 3,
+        "start_load": [
+         5.694,
+         6.879,
+         9.141
+        ],
+        "open_s": 5.394,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 66.0,
+        "edit1_ack_ms": 24.0,
+        "edit2_ack_ms": 4.0,
+        "first_visible_current_s": 0.56,
+        "whole_chain_completion_s": 24.1201,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 131973120,
+        "service_lifetime_peak_rss_mib": 125.86
+       }
+      ]
+     },
+     "sigkill_recovery": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_already_done_before_reopen": false,
+      "reopen_s": 2.951,
+      "open_to_complete_s": 18.2752,
+      "last_row_value": 4799784,
+      "victim_peak_rss_bytes": null,
+      "recovery_peak_rss_bytes": 258850816,
+      "recovery_peak_rss_mib": 246.86
+     },
+     "direct_edit_closed": {
+      "rows": 100000,
+      "edited_row": 100000,
+      "reopen_s": 5.042,
+      "wait_affected_s": 2.274,
+      "unaffected_cells_verified_current": 20,
+      "expected_final_j": 4799825,
+      "service_lifetime_peak_rss_bytes": 75317248,
+      "service_lifetime_peak_rss_mib": 71.83
+     },
+     "structural_recalc": {
+      "rows": 100000,
+      "rows_insert_s": 15.432,
+      "recalc_completion_s": 14.805,
+      "expected_final_j": 4799775,
+      "service_lifetime_peak_rss_bytes": 108232704,
+      "service_lifetime_peak_rss_mib": 103.22
+     },
+     "expanding_prefix_sum": {
+      "rows": 2000,
+      "formula_count": 4003,
+      "file_bytes": 1957888,
+      "open_s": 0.121,
+      "edit_ack_ms": 34.0,
+      "first_visible_current_s": 0.076,
+      "whole_column_completion_s": 12.1906,
+      "service_lifetime_peak_rss_bytes": 81068032,
+      "service_lifetime_peak_rss_mib": 77.31
+     },
+     "overflow_above_cap": {
+      "formulas": 150000,
+      "stored_formula_limit": 140000,
+      "index_cap_reached": true,
+      "indexed_formulas": 140000,
+      "open_s": 0.517,
+      "initial_wait_s": 13.55,
+      "edit_ack_ms": 10.0,
+      "post_edit_wait_s": 31.354,
+      "service_lifetime_peak_rss_bytes": 159531008,
+      "service_lifetime_peak_rss_mib": 152.14
+     }
+    },
+    "service_instructions": 1560616500000,
+    "service_cpu_s": 194.73,
+    "load_average_at_start": [
+     5.2,
+     7.0,
+     9.3
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:46:33.973727+00:00",
+     "milestone": "Calculation Stage 5 (Full Qualification)",
+     "host": {
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "machine": "arm64",
+      "python": "3.14.10",
+      "sqlite": "3.54.1",
+      "end_load": [
+       7.495,
+       7.263,
+       7.971
+      ],
+      "os_cache_state": "warm/uncontrolled"
+     },
+     "fixture": {
+      "rows": 100000,
+      "cells": 1000003,
+      "formula_count": 100003,
+      "before_store_bytes": 73236480,
+      "after_store_bytes": 80986112,
+      "v9_growth_bytes": 7749632,
+      "v9_growth_pct": 10.58,
+      "seed_s": 4.693
+     },
+     "budgets": {
+      "open_budget_s": 5,
+      "open_within_budget": true,
+      "edit_ack_budget_ms": 100.0,
+      "edit1_within_budget": true,
+      "edit2_within_budget": true,
+      "service_rss_budget_mib": 256.0,
+      "max_service_rss_mib": 211.55,
+      "all_rss_within_budget": true
+     },
+     "chained_acceptance": {
+      "summary": {
+       "repeats": 3,
+       "open_verified_passes": 3,
+       "open_s_median": 3.788,
+       "warm_cached_viewport_ms_median": 43.0,
+       "edit1_ack_ms_median": 10.0,
+       "edit2_ack_ms_median": 4.0,
+       "first_visible_current_s_median": 0.3775,
+       "whole_chain_completion_s_median": 13.0046,
+       "service_peak_rss_mib_median": 132.12,
+       "service_peak_rss_mib_max": 132.7
+      },
+      "samples": [
+       {
+        "repeat": 1,
+        "start_load": [
+         5.626,
+         6.638,
+         7.951
+        ],
+        "open_s": 3.185,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 30.0,
+        "edit1_ack_ms": 9.0,
+        "edit2_ack_ms": 4.0,
+        "first_visible_current_s": 0.3394,
+        "whole_chain_completion_s": 10.6654,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 133218304,
+        "service_lifetime_peak_rss_mib": 127.05
+       },
+       {
+        "repeat": 2,
+        "start_load": [
+         7.722,
+         7.021,
+         8.062
+        ],
+        "open_s": 3.788,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 45.0,
+        "edit1_ack_ms": 10.0,
+        "edit2_ack_ms": 3.0,
+        "first_visible_current_s": 0.3971,
+        "whole_chain_completion_s": 13.546,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 139149312,
+        "service_lifetime_peak_rss_mib": 132.7
+       },
+       {
+        "repeat": 3,
+        "start_load": [
+         8.083,
+         7.148,
+         8.083
+        ],
+        "open_s": 3.804,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 43.0,
+        "edit1_ack_ms": 12.0,
+        "edit2_ack_ms": 4.0,
+        "first_visible_current_s": 0.3775,
+        "whole_chain_completion_s": 13.0046,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 138543104,
+        "service_lifetime_peak_rss_mib": 132.12
+       }
+      ]
+     },
+     "sigkill_recovery": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_already_done_before_reopen": false,
+      "reopen_s": 3.742,
+      "open_to_complete_s": 21.8528,
+      "last_row_value": 4799784,
+      "victim_peak_rss_bytes": null,
+      "recovery_peak_rss_bytes": 221822976,
+      "recovery_peak_rss_mib": 211.55
+     },
+     "direct_edit_closed": {
+      "rows": 100000,
+      "edited_row": 100000,
+      "reopen_s": 5.175,
+      "wait_affected_s": 1.909,
+      "unaffected_cells_verified_current": 20,
+      "expected_final_j": 4799825,
+      "service_lifetime_peak_rss_bytes": 106676224,
+      "service_lifetime_peak_rss_mib": 101.73
+     },
+     "structural_recalc": {
+      "rows": 100000,
+      "rows_insert_s": 16.201,
+      "recalc_completion_s": 10.689,
+      "expected_final_j": 4799775,
+      "service_lifetime_peak_rss_bytes": 108068864,
+      "service_lifetime_peak_rss_mib": 103.06
+     },
+     "expanding_prefix_sum": {
+      "rows": 2000,
+      "formula_count": 4003,
+      "file_bytes": 1957888,
+      "open_s": 0.108,
+      "edit_ack_ms": 29.0,
+      "first_visible_current_s": 0.0637,
+      "whole_column_completion_s": 11.7715,
+      "service_lifetime_peak_rss_bytes": 80297984,
+      "service_lifetime_peak_rss_mib": 76.58
+     },
+     "overflow_above_cap": {
+      "formulas": 150000,
+      "stored_formula_limit": 140000,
+      "index_cap_reached": true,
+      "indexed_formulas": 140000,
+      "open_s": 0.467,
+      "initial_wait_s": 17.494,
+      "edit_ack_ms": 14.0,
+      "post_edit_wait_s": 21.474,
+      "service_lifetime_peak_rss_bytes": 157204480,
+      "service_lifetime_peak_rss_mib": 149.92
+     }
+    },
+    "service_instructions": 1539265100000,
+    "service_cpu_s": 180.93,
+    "load_average_at_start": [
+     5.9,
+     6.7,
+     8.0
+    ]
+   }
+  ],
+  "benchmark": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:27:08.759952+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "architecture": "arm64",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "cpu_count": 8,
+     "transport": "authenticated loopback REST",
+     "formula_chains": {
+      "16": {
+       "samples": 100,
+       "median_ms": 2.373,
+       "p95_ms": 5.316,
+       "expected": 16,
+       "p95_target_ms": 150
+      },
+      "64": {
+       "samples": 100,
+       "median_ms": 2.501,
+       "p95_ms": 5.219,
+       "expected": 64,
+       "p95_target_ms": 150
+      },
+      "128": {
+       "samples": 100,
+       "median_ms": 2.125,
+       "p95_ms": 3.667,
+       "expected": 128,
+       "p95_target_ms": 150
+      },
+      "129": {
+       "samples": 100,
+       "median_ms": 2.271,
+       "p95_ms": 4.466,
+       "expected": 129,
+       "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+       "samples": 100,
+       "median_ms": 16.528,
+       "p95_ms": 25.629
+      }
+     },
+     "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+     ],
+     "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+     },
+     "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 4.223,
+      "p95_ms": 4.223
+     },
+     "os_cache_state": "uncontrolled",
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 3.6,
+      "p95_ms": 4.771
+     },
+     "distant_viewport": {
+      "samples": 100,
+      "median_ms": 3.43,
+      "p95_ms": 4.605
+     },
+     "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 4.528,
+      "p95_ms": 8.105
+     },
+     "dense_viewport": {
+      "samples": 100,
+      "median_ms": 15.977,
+      "p95_ms": 21.088
+     },
+     "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 4.505,
+      "p95_ms": 11.881
+     },
+     "database_bytes": 340557824,
+     "driver_peak_rss_bytes": 48070656,
+     "service_peak_rss_bytes": 124305408
+    },
+    "service_instructions": 73255200000,
+    "service_cpu_s": 14.3,
+    "load_average_at_start": [
+     11.7,
+     8.9,
+     9.6
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:46:40.227412+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "architecture": "arm64",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "cpu_count": 8,
+     "transport": "authenticated loopback REST",
+     "formula_chains": {
+      "16": {
+       "samples": 100,
+       "median_ms": 0.818,
+       "p95_ms": 1.284,
+       "expected": 16,
+       "p95_target_ms": 150
+      },
+      "64": {
+       "samples": 100,
+       "median_ms": 0.86,
+       "p95_ms": 1.584,
+       "expected": 64,
+       "p95_target_ms": 150
+      },
+      "128": {
+       "samples": 100,
+       "median_ms": 0.856,
+       "p95_ms": 1.584,
+       "expected": 128,
+       "p95_target_ms": 150
+      },
+      "129": {
+       "samples": 100,
+       "median_ms": 1.09,
+       "p95_ms": 6.15,
+       "expected": 129,
+       "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+       "samples": 100,
+       "median_ms": 9.522,
+       "p95_ms": 31.658
+      }
+     },
+     "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+     ],
+     "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+     },
+     "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 1.702,
+      "p95_ms": 1.702
+     },
+     "os_cache_state": "uncontrolled",
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 1.303,
+      "p95_ms": 1.53
+     },
+     "distant_viewport": {
+      "samples": 100,
+      "median_ms": 1.044,
+      "p95_ms": 1.336
+     },
+     "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 1.378,
+      "p95_ms": 2.867
+     },
+     "dense_viewport": {
+      "samples": 100,
+      "median_ms": 6.816,
+      "p95_ms": 8.039
+     },
+     "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 1.88,
+      "p95_ms": 3.221
+     },
+     "database_bytes": 340951040,
+     "driver_peak_rss_bytes": 43565056,
+     "service_peak_rss_bytes": 127500288
+    },
+    "service_instructions": 76793400000,
+    "service_cpu_s": 9.36,
+    "load_average_at_start": [
+     7.0,
+     7.2,
+     7.9
+    ]
+   },
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T04:02:36.035813+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "architecture": "arm64",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "cpu_count": 8,
+     "transport": "authenticated loopback REST",
+     "formula_chains": {
+      "16": {
+       "samples": 100,
+       "median_ms": 0.662,
+       "p95_ms": 3.387,
+       "expected": 16,
+       "p95_target_ms": 150
+      },
+      "64": {
+       "samples": 100,
+       "median_ms": 0.549,
+       "p95_ms": 1.384,
+       "expected": 64,
+       "p95_target_ms": 150
+      },
+      "128": {
+       "samples": 100,
+       "median_ms": 0.566,
+       "p95_ms": 0.807,
+       "expected": 128,
+       "p95_target_ms": 150
+      },
+      "129": {
+       "samples": 100,
+       "median_ms": 0.517,
+       "p95_ms": 0.95,
+       "expected": 129,
+       "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+       "samples": 100,
+       "median_ms": 5.663,
+       "p95_ms": 9.988
+      }
+     },
+     "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+     ],
+     "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+     },
+     "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 1.818,
+      "p95_ms": 1.818
+     },
+     "os_cache_state": "uncontrolled",
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 1.048,
+      "p95_ms": 1.505
+     },
+     "distant_viewport": {
+      "samples": 100,
+      "median_ms": 0.909,
+      "p95_ms": 1.188
+     },
+     "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 1.257,
+      "p95_ms": 2.652
+     },
+     "dense_viewport": {
+      "samples": 100,
+      "median_ms": 5.709,
+      "p95_ms": 7.591
+     },
+     "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 1.649,
+      "p95_ms": 2.674
+     },
+     "database_bytes": 335740928,
+     "driver_peak_rss_bytes": 43794432,
+     "service_peak_rss_bytes": 122519552
+    },
+    "service_instructions": 76452900000,
+    "service_cpu_s": 7.59,
+    "load_average_at_start": [
+     11.5,
+     15.3,
+     11.4
+    ]
+   }
+  ],
+  "qualify_m3_m5": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T04:03:06.349354+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "python": "3.14.10",
+     "dataset": {
+      "native_bytes": 340148224,
+      "numeric_cells": 100000,
+      "formulas": 1000,
+      "long_text_cells": 280000,
+      "larger_than_256_mib": true
+     },
+     "calculation_store": {
+      "stored_results": 1000,
+      "precedent_rectangles": 1000,
+      "cached_reads": 1000,
+      "invalidated_results": 1,
+      "retained_results": 999,
+      "refreshed_first": 400002.0
+     },
+     "formula_range": {
+      "samples": 20,
+      "median_ms": 16.386,
+      "p95_ms": 17.385
+     },
+     "background_calculation_ms": 325.596,
+     "global_sort_100000_rows_ms": 6412.608,
+     "sorted_rows_verified": 100000,
+     "result_pages": {
+      "samples": 391,
+      "median_ms": 2.432,
+      "p95_ms": 7.207
+     },
+     "read_job_retained_disk": {
+      "snapshot_bytes": 340541440,
+      "journal_bytes": 6828032,
+      "other_bytes": 0,
+      "total_bytes": 347369472
+     },
+     "read_job_disk_after_release": {
+      "snapshot_bytes": 0,
+      "journal_bytes": 0,
+      "other_bytes": 0,
+      "total_bytes": 0
+     },
+     "edit_job_staged_disk": {
+      "snapshot_bytes": 0,
+      "journal_bytes": 1675264,
+      "other_bytes": 0,
+      "total_bytes": 1675264
+     },
+     "cancel_after_committed_cells": 1000,
+     "cancel_confirmation_ms": 11.905,
+     "resume_remaining_ms": 1013.18,
+     "unique_committed_batches": 20,
+     "service_peak_rss_bytes": 87523328,
+     "limitations": [
+      "Fresh process and warm OS caches; no OS cache purge or compositor latency measurement.",
+      "The memory target applies to this single-workbook workload; no universal memory/latency guarantee.",
+      "Worker cancellation is cooperative at declared checkpoints; external side effects cannot be rolled back."
+     ]
+    },
+    "service_instructions": 95703100000,
+    "service_cpu_s": 10.26,
+    "load_average_at_start": [
+     7.9,
+     14.1,
+     11.1
+    ]
+   }
+  ],
+  "cache_rss_benchmark": [
+   {
+    "result": {
+     "recorded_at_utc": "2026-12-28T03:28:11.812209+00:00",
+     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+     "python": "3.14.10",
+     "sqlite": "3.54.1",
+     "limitations": [
+      "Native validation may warm SQLite pages before the first viewport; opening plus first read is the end-to-end metric.",
+      "Peak RSS/working set is per owned service process; no worker processes are active in this fixture.",
+      "Dataset-specific memory evidence is not a bound on all workbook shapes or multiple open engines."
+     ],
+     "dataset": {
+      "sparse_cells": 100000,
+      "long_text_cells": 270000,
+      "database_bytes": 323158016,
+      "larger_than_service_memory_target": true
+     },
+     "fresh_process_start_open_first_read": {
+      "samples": 100,
+      "median_ms": 2644.58,
+      "p95_ms": 4224.199
+     },
+     "fresh_process_first_viewport_only": {
+      "samples": 100,
+      "median_ms": 33.173,
+      "p95_ms": 60.571
+     },
+     "viewport_scope": [
+      269969,
+      1,
+      270000,
+      16
+     ],
+     "warm_viewport": {
+      "samples": 100,
+      "median_ms": 2.274,
+      "p95_ms": 3.359
+     },
+     "service_peak_rss_bytes": 86114304,
+     "driver_peak_rss_bytes": 83968000,
+     "service_memory_target_bytes": 268435456,
+     "measured_service_within_target": true,
+     "os_cache_purge_before_every_fresh_sample": false,
+     "workbook_cache_preparation": {},
+     "cache_state": "uncontrolled OS caches"
+    },
+    "service_instructions": 2143609600000,
+    "service_cpu_s": 269.58,
+    "load_average_at_start": [
+     18.1,
+     11.5,
+     10.5
+    ]
+   }
+  ]
+ },
+ "repeats": {
+  "note": "Made after the runs above, to explain the runs that stopped or were slower. before and after are the same two versions. The after copy of the runs of qualify_m3_m5 had one more line that writes a trace at a time limit.",
+  "qualify_m3_m5": {
+   "note": "Full runs of the tool. With those above, 13 runs with the new code, 3 of them stopped, and 11 with the old, none stopped. No values were kept of the first repeat, only that it finished. load_average is the load of the whole Mac.",
+   "first": [
+    {
+     "code": "after",
+     "finished": true
+    }
+   ],
+   "alternating": [
+    {
+     "code": "after",
+     "finished": true,
+     "service_instructions_millions": 94627.2,
+     "load_average": 4.3
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "service_instructions_millions": 108522.7,
+     "load_average": 3.6
+    },
+    {
+     "code": "after",
+     "finished": true,
+     "service_instructions_millions": 97130.2,
+     "load_average": 3.7
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "service_instructions_millions": 109167.5,
+     "load_average": 3.4
+    },
+    {
+     "code": "after",
+     "finished": true,
+     "service_instructions_millions": 95611.5,
+     "load_average": 3.3
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "service_instructions_millions": 108894.7,
+     "load_average": 3.1
+    },
+    {
+     "code": "after",
+     "finished": true,
+     "service_instructions_millions": 95601.3,
+     "load_average": 2.7
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "service_instructions_millions": 109123.1,
+     "load_average": 3.0
+    }
+   ],
+   "with_and_without_artificial_load": [
+    {
+     "code": "after",
+     "finished": true,
+     "load_average": 2.54,
+     "artificial_load": false,
+     "global_sort_100000_rows_ms": 3569.147
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "load_average": 2.87,
+     "artificial_load": false,
+     "global_sort_100000_rows_ms": 5122.125
+    },
+    {
+     "code": "after",
+     "finished": true,
+     "load_average": 3.29,
+     "artificial_load": false,
+     "global_sort_100000_rows_ms": 3396.578
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "load_average": 4.0,
+     "artificial_load": false,
+     "global_sort_100000_rows_ms": 5158.3
+    },
+    {
+     "code": "after",
+     "finished": true,
+     "load_average": 3.59,
+     "artificial_load": false,
+     "global_sort_100000_rows_ms": 5236.213
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "load_average": 3.44,
+     "artificial_load": false,
+     "global_sort_100000_rows_ms": 6311.947
+    },
+    {
+     "code": "after",
+     "finished": false,
+     "load_average": 2.97,
+     "artificial_load": true
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "load_average": 10.6,
+     "artificial_load": true,
+     "global_sort_100000_rows_ms": 19381.933
+    },
+    {
+     "code": "after",
+     "finished": true,
+     "load_average": 20.44,
+     "artificial_load": true,
+     "global_sort_100000_rows_ms": 12950.313
+    },
+    {
+     "code": "before",
+     "finished": true,
+     "load_average": 22.27,
+     "artificial_load": true,
+     "global_sort_100000_rows_ms": 15307.71
+    }
+   ]
+  },
+  "private_copy_and_check": {
+   "note": "Direct calls of Workbook.snapshot for the workbook of 335 MB, with the limit of 5 seconds raised to 300. No raw output was kept. The values were copied from the output of the session.",
+   "load_average_22_to_11": {
+    "before": [
+     {
+      "s": 2.21,
+      "instructions_millions": 11429
+     },
+     {
+      "s": 2.33,
+      "instructions_millions": 11307
+     },
+     {
+      "s": 2.6,
+      "instructions_millions": 11604
+     },
+     {
+      "s": 1.84,
+      "instructions_millions": 11849
+     },
+     {
+      "s": 1.5,
+      "instructions_millions": 11456
+     },
+     {
+      "s": 1.78,
+      "instructions_millions": 11140
+     },
+     {
+      "s": 1.94,
+      "instructions_millions": 11398
+     },
+     {
+      "s": 1.98,
+      "instructions_millions": 11318
+     },
+     {
+      "s": 2.37,
+      "instructions_millions": 11733
+     }
+    ],
+    "after": [
+     {
+      "s": 1.87,
+      "instructions_millions": 11224
+     },
+     {
+      "s": 1.95,
+      "instructions_millions": 11469
+     },
+     {
+      "s": 1.86,
+      "instructions_millions": 11228
+     },
+     {
+      "s": 2.3,
+      "instructions_millions": 11775
+     },
+     {
+      "s": 1.6,
+      "instructions_millions": 11194
+     },
+     {
+      "s": 2.49,
+      "instructions_millions": 11698
+     },
+     {
+      "s": 2.19,
+      "instructions_millions": 11106
+     },
+     {
+      "s": 2.06,
+      "instructions_millions": 11467
+     },
+     {
+      "s": 2.3,
+      "instructions_millions": 11370
+     }
+    ]
+   },
+   "load_average_13_to_34": {
+    "before": [
+     {
+      "s": 3.36,
+      "instructions_millions": 11153
+     },
+     {
+      "s": 3.37,
+      "instructions_millions": 11041
+     },
+     {
+      "s": 4.44,
+      "instructions_millions": 11239
+     },
+     {
+      "s": 4.4,
+      "instructions_millions": 11409
+     },
+     {
+      "s": 4.55,
+      "instructions_millions": 11971
+     },
+     {
+      "s": 3.97,
+      "instructions_millions": 10658
+     },
+     {
+      "s": 4.11,
+      "instructions_millions": 11413
+     },
+     {
+      "s": 3.96,
+      "instructions_millions": 11198
+     },
+     {
+      "s": 4.17,
+      "instructions_millions": 11453
+     }
+    ],
+    "after": [
+     {
+      "s": 4.2,
+      "instructions_millions": 11543
+     },
+     {
+      "s": 4.06,
+      "instructions_millions": 10697
+     },
+     {
+      "s": 4.58,
+      "instructions_millions": 11353
+     },
+     {
+      "s": 4.16,
+      "instructions_millions": 11139
+     },
+     {
+      "s": 4.09,
+      "instructions_millions": 11208
+     },
+     {
+      "s": 3.96,
+      "instructions_millions": 11236
+     },
+     {
+      "s": 3.86,
+      "instructions_millions": 11227
+     },
+     {
+      "s": 4.27,
+      "instructions_millions": 11818
+     },
+     {
+      "s": 3.56,
+      "instructions_millions": 10702
+     }
+    ]
+   }
+  },
+  "direct_edit_in_tool_order": {
+   "note": "The recovery after a kill and then the direct edit of qualify_calculation, in this order, old and new code in turn.",
+   "runs": [
+    {
+     "code": "after",
+     "recovery_reopen_s": 3.881,
+     "recovery_complete_s": 23.3635,
+     "recovery_peak_rss_mib": 234.84,
+     "direct_edit": {
+      "finished": true,
+      "reopen_s": 5.348,
+      "wait_affected_s": 0.894,
+      "load_average": 13.3
+     }
+    },
+    {
+     "code": "before",
+     "recovery_reopen_s": 5.154,
+     "recovery_complete_s": 40.3781,
+     "recovery_peak_rss_mib": 189.3,
+     "direct_edit": {
+      "finished": true,
+      "reopen_s": 2.837,
+      "wait_affected_s": 0.792,
+      "load_average": 8.5
+     }
+    },
+    {
+     "code": "after",
+     "recovery_reopen_s": 3.13,
+     "recovery_complete_s": 17.438,
+     "recovery_peak_rss_mib": 239.72,
+     "direct_edit": {
+      "finished": true,
+      "reopen_s": 3.752,
+      "wait_affected_s": 1.094,
+      "load_average": 6.9
+     }
+    },
+    {
+     "code": "before",
+     "recovery_reopen_s": 3.551,
+     "recovery_complete_s": 45.9067,
+     "recovery_peak_rss_mib": 241.34,
+     "direct_edit": {
+      "finished": false,
+      "error": "stored results were pending after the opening",
+      "load_average": 14.1
+     }
+    },
+    {
+     "code": "after",
+     "recovery_reopen_s": 5.238,
+     "recovery_complete_s": 46.9017,
+     "recovery_peak_rss_mib": 163.42,
+     "direct_edit": {
+      "finished": false,
+      "error": "stored results were pending after the opening",
+      "load_average": 40.6
+     }
+    },
+    {
+     "code": "before",
+     "recovery_reopen_s": 4.984,
+     "recovery_complete_s": 36.614,
+     "recovery_peak_rss_mib": 188.23,
+     "direct_edit": {
+      "finished": true,
+      "reopen_s": 4.026,
+      "wait_affected_s": 1.244,
+      "load_average": 23.0
+     }
+    }
+   ]
+  },
+  "direct_edit_alone": {
+   "note": "Only the direct edit. An earlier series used an incomplete workbook. All its runs failed with both versions, and it was discarded.",
+   "runs": [
+    {
+     "code": "before",
+     "reopen_s": 3.351,
+     "wait_affected_s": 0.909,
+     "load_average": 162.2
+    },
+    {
+     "code": "before",
+     "reopen_s": 3.097,
+     "wait_affected_s": 0.874,
+     "load_average": 149.7
+    },
+    {
+     "code": "after",
+     "reopen_s": 3.102,
+     "wait_affected_s": 0.882,
+     "load_average": 138.2
+    },
+    {
+     "code": "after",
+     "reopen_s": 3.75,
+     "wait_affected_s": 0.843,
+     "load_average": 129.7
+    },
+    {
+     "code": "before",
+     "reopen_s": 3.118,
+     "wait_affected_s": 0.873,
+     "load_average": 120.2
+    },
+    {
+     "code": "before",
+     "reopen_s": 3.499,
+     "wait_affected_s": 0.843,
+     "load_average": 111.0
+    },
+    {
+     "code": "after",
+     "reopen_s": 3.715,
+     "wait_affected_s": 0.826,
+     "load_average": 105.2
+    },
+    {
+     "code": "after",
+     "reopen_s": 2.893,
+     "wait_affected_s": 0.788,
+     "load_average": 89.6
+    },
+    {
+     "code": "before",
+     "reopen_s": 3.307,
+     "wait_affected_s": 0.874,
+     "load_average": 82.7
+    },
+    {
+     "code": "before",
+     "reopen_s": 3.169,
+     "wait_affected_s": 1.015,
+     "load_average": 76.3
+    },
+    {
+     "code": "after",
+     "reopen_s": 3.374,
+     "wait_affected_s": 0.784,
+     "load_average": 70.6
+    },
+    {
+     "code": "after",
+     "reopen_s": 3.274,
+     "wait_affected_s": 0.92,
+     "load_average": 65.4
+    },
+    {
+     "code": "before",
+     "reopen_s": 3.226,
+     "wait_affected_s": 0.962,
+     "load_average": 60.8
+    },
+    {
+     "code": "before",
+     "reopen_s": 2.942,
+     "wait_affected_s": 0.811,
+     "load_average": 56.4
+    },
+    {
+     "code": "after",
+     "reopen_s": 2.888,
+     "wait_affected_s": 0.721,
+     "load_average": 52.2
+    },
+    {
+     "code": "after",
+     "reopen_s": 2.809,
+     "wait_affected_s": 0.7,
+     "load_average": 48.3
+    }
+   ]
+  },
+  "direct_edit_instructions": [
+   {
+    "code": "before",
+    "opening_instructions_millions": 37851,
+    "opening_s": 4.04,
+    "recalculation_instructions_millions": 10644,
+    "load_average": 19.6
+   },
+   {
+    "code": "after",
+    "opening_instructions_millions": 37733,
+    "opening_s": 3.58,
+    "recalculation_instructions_millions": 9970,
+    "load_average": 18.3
+   },
+   {
+    "code": "before",
+    "opening_instructions_millions": 37796,
+    "opening_s": 3.47,
+    "recalculation_instructions_millions": 10663,
+    "load_average": 17.1
+   },
+   {
+    "code": "after",
+    "opening_instructions_millions": 37696,
+    "opening_s": 3.31,
+    "recalculation_instructions_millions": 9926,
+    "load_average": 16.2
+   },
+   {
+    "code": "before",
+    "opening_instructions_millions": 37666,
+    "opening_s": 2.9,
+    "recalculation_instructions_millions": 10616,
+    "load_average": 15.0
+   },
+   {
+    "code": "after",
+    "opening_instructions_millions": 37874,
+    "opening_s": 3.42,
+    "recalculation_instructions_millions": 9909,
+    "load_average": 14.1
+   }
+  ],
+  "benchmark_formula_only": {
+   "note": "Ten pairs of benchmark.py --formula-only. The runs are listed by version, not in the order of measuring. The four chains are in the order of the tool.",
+   "runs": [
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.63,
+       1.61
+      ],
+      [
+       0.59,
+       0.91
+      ],
+      [
+       0.57,
+       1.14
+      ],
+      [
+       0.63,
+       0.96
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      6.44,
+      13.5
+     ],
+     "service_instructions_millions": 11596.2,
+     "load_average": 5.2
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.62,
+       0.95
+      ],
+      [
+       0.69,
+       1.06
+      ],
+      [
+       0.62,
+       0.77
+      ],
+      [
+       0.61,
+       0.81
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.95,
+      7.34
+     ],
+     "service_instructions_millions": 11520.6,
+     "load_average": 5.2
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.63,
+       0.85
+      ],
+      [
+       0.61,
+       0.86
+      ],
+      [
+       0.6,
+       0.84
+      ],
+      [
+       0.61,
+       0.71
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      6.42,
+      7.13
+     ],
+     "service_instructions_millions": 11845.6,
+     "load_average": 5.1
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.59,
+       0.78
+      ],
+      [
+       0.58,
+       0.76
+      ],
+      [
+       0.56,
+       0.71
+      ],
+      [
+       0.59,
+       0.68
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.44,
+      6.11
+     ],
+     "service_instructions_millions": 11542.2,
+     "load_average": 5.1
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.57,
+       1.27
+      ],
+      [
+       0.59,
+       0.79
+      ],
+      [
+       0.58,
+       0.75
+      ],
+      [
+       0.6,
+       0.7
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.47,
+      6.06
+     ],
+     "service_instructions_millions": 11470.3,
+     "load_average": 5.4
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.56,
+       0.71
+      ],
+      [
+       0.56,
+       0.7
+      ],
+      [
+       0.58,
+       0.8
+      ],
+      [
+       0.55,
+       0.68
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.64,
+      6.17
+     ],
+     "service_instructions_millions": 11538.9,
+     "load_average": 5.4
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.58,
+       0.71
+      ],
+      [
+       0.59,
+       0.67
+      ],
+      [
+       0.61,
+       0.78
+      ],
+      [
+       0.58,
+       0.69
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.6,
+      6.54
+     ],
+     "service_instructions_millions": 11615.1,
+     "load_average": 5.3
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.6,
+       0.84
+      ],
+      [
+       0.59,
+       0.78
+      ],
+      [
+       0.6,
+       1.68
+      ],
+      [
+       0.6,
+       0.74
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.49,
+      6.37
+     ],
+     "service_instructions_millions": 11431.8,
+     "load_average": 5.1
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.51,
+       0.57
+      ],
+      [
+       0.49,
+       0.54
+      ],
+      [
+       0.5,
+       0.61
+      ],
+      [
+       0.49,
+       0.53
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.11,
+      5.57
+     ],
+     "service_instructions_millions": 11418.7,
+     "load_average": 4.9
+    },
+    {
+     "code": "after",
+     "chain_median_and_p95_ms": [
+      [
+       0.62,
+       0.85
+      ],
+      [
+       0.58,
+       0.81
+      ],
+      [
+       0.62,
+       0.73
+      ],
+      [
+       0.62,
+       0.86
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.79,
+      6.35
+     ],
+     "service_instructions_millions": 11850.9,
+     "load_average": 4.9
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.67,
+       2.26
+      ],
+      [
+       0.62,
+       1.28
+      ],
+      [
+       0.61,
+       1.7
+      ],
+      [
+       0.6,
+       1.3
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      6.22,
+      9.08
+     ],
+     "service_instructions_millions": 11837.5,
+     "load_average": 5.4
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.63,
+       0.79
+      ],
+      [
+       0.64,
+       1.1
+      ],
+      [
+       0.65,
+       0.95
+      ],
+      [
+       0.61,
+       0.82
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      6.21,
+      7.83
+     ],
+     "service_instructions_millions": 11756.9,
+     "load_average": 5.2
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.64,
+       0.82
+      ],
+      [
+       0.61,
+       0.84
+      ],
+      [
+       0.62,
+       0.81
+      ],
+      [
+       0.62,
+       0.77
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      6.48,
+      7.19
+     ],
+     "service_instructions_millions": 12044.5,
+     "load_average": 5.1
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.64,
+       0.95
+      ],
+      [
+       0.63,
+       0.84
+      ],
+      [
+       0.65,
+       0.85
+      ],
+      [
+       0.62,
+       1.0
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      6.2,
+      7.02
+     ],
+     "service_instructions_millions": 11831.5,
+     "load_average": 5.1
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.57,
+       0.72
+      ],
+      [
+       0.56,
+       0.76
+      ],
+      [
+       0.65,
+       1.56
+      ],
+      [
+       0.62,
+       0.85
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.61,
+      6.32
+     ],
+     "service_instructions_millions": 11818.0,
+     "load_average": 5.1
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.59,
+       1.05
+      ],
+      [
+       0.63,
+       0.84
+      ],
+      [
+       0.61,
+       0.86
+      ],
+      [
+       0.61,
+       0.75
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.48,
+      6.08
+     ],
+     "service_instructions_millions": 11695.0,
+     "load_average": 5.4
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.59,
+       0.72
+      ],
+      [
+       0.61,
+       0.8
+      ],
+      [
+       0.63,
+       0.81
+      ],
+      [
+       0.66,
+       0.87
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.96,
+      7.04
+     ],
+     "service_instructions_millions": 11925.6,
+     "load_average": 5.3
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.62,
+       0.71
+      ],
+      [
+       0.62,
+       0.71
+      ],
+      [
+       0.62,
+       0.88
+      ],
+      [
+       0.61,
+       0.78
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.53,
+      7.19
+     ],
+     "service_instructions_millions": 11729.6,
+     "load_average": 5.3
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.58,
+       0.78
+      ],
+      [
+       0.65,
+       1.95
+      ],
+      [
+       0.63,
+       0.94
+      ],
+      [
+       0.57,
+       0.71
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      5.65,
+      6.42
+     ],
+     "service_instructions_millions": 11761.9,
+     "load_average": 5.1
+    },
+    {
+     "code": "before",
+     "chain_median_and_p95_ms": [
+      [
+       0.59,
+       0.65
+      ],
+      [
+       0.58,
+       0.68
+      ],
+      [
+       0.58,
+       0.63
+      ],
+      [
+       0.58,
+       0.63
+      ]
+     ],
+     "edit_and_fresh_read_median_and_p95_ms": [
+      4.92,
+      6.19
+     ],
+     "service_instructions_millions": 11759.2,
+     "load_average": 4.9
+    }
+   ]
+  },
+  "reviewer_measurements": {
+   "note": "Measured by the reviewer of this work in the real service, old and new code in turn. Only these summaries were handed over, no raw output.",
+   "private_copy_and_check": {
+    "samples_each": 8,
+    "limit": "raised in scratch copies",
+    "before": {
+     "thread_cpu_s": {
+      "min": 1.05,
+      "median": 1.3,
+      "max": 1.55
+     },
+     "elapsed_s": {
+      "min": 1.12,
+      "median": 1.47,
+      "max": 3.58
+     }
+    },
+    "after": {
+     "thread_cpu_s": {
+      "min": 1.04,
+      "median": 1.31,
+      "max": 1.65
+     },
+     "elapsed_s": {
+      "min": 1.11,
+      "median": 2.54,
+      "max": 4.48
+     }
+    }
+   },
+   "direct_edit_in_tool_order": {
+    "before": {
+     "reopen_s": [
+      2.79,
+      5.24,
+      4.02,
+      3.06
+     ],
+     "finished": [
+      true,
+      false,
+      true,
+      true
+     ],
+     "complete_opening_instructions_billions": [
+      37.8,
+      37.8
+     ],
+     "failed_opening_instructions_billions": 28.5,
+     "recovery_peak_rss_mib": [
+      230,
+      241
+     ]
+    },
+    "after": {
+     "reopen_s": [
+      3.61,
+      5.2,
+      3.35,
+      3.34
+     ],
+     "finished": [
+      true,
+      false,
+      true,
+      true
+     ],
+     "complete_opening_instructions_billions": [
+      37.8,
+      37.9
+     ],
+     "failed_opening_instructions_billions": 30.6,
+     "recovery_peak_rss_mib": [
+      223,
+      244
+     ]
+    },
+    "ranges": "complete_opening_instructions_billions and recovery_peak_rss_mib give the lowest and the highest value"
+   }
+  }
+ }
+}

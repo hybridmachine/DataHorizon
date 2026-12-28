@@ -23,6 +23,7 @@ from datahorizon.service import Service
 from datahorizon.staging import MAGIC, MARKER, Staging, sweep_terminated
 
 TESTS = Path(__file__).resolve().parent
+STOP_LIMIT = 30  # seconds. A service that lost its stop signal never stops, so a busy computer gets enough time
 sys.path.insert(0, str(TESTS))
 import xlsx_builder  # noqa: E402
 
@@ -165,7 +166,7 @@ class ShutdownTests(unittest.TestCase):
         try:
             (directory,) = owned_directories(service.process.pid)
             service.process.send_signal(signal.SIGINT)
-            self.assertEqual(service.process.wait(timeout=5), 0)
+            self.assertEqual(service.process.wait(timeout=STOP_LIMIT), 0)
             self.assertFalse(directory.exists())
         finally:
             service.close()
@@ -197,8 +198,8 @@ class StopSignalTests(unittest.TestCase):
         return process, process.stdout.readline()
 
     def finish(self, process):
-        """The exit code and the error output of a service that stops by itself within a few seconds."""
-        try: _, errors = process.communicate(timeout=5)
+        """The exit code and the error output of a service that stops by itself."""
+        try: _, errors = process.communicate(timeout=STOP_LIMIT)
         except subprocess.TimeoutExpired: self.fail("the service did not stop")
         self.assertEqual(owned_directories(process.pid), [])
         return process.returncode, errors
