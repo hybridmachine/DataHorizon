@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import stat
 from socketserver import TCPServer
@@ -1019,6 +1020,7 @@ def openapi():
 
 class Service(ThreadingHTTPServer):
     daemon_threads = True
+    stop_requested = False  # set by the handler of a stop signal; see stop_on_signals
 
     def __init__(self, port=0, token=None, handler=None, *, max_requests=16, read_seconds=10, max_header_bytes=65536, approved_code=(), owner_channel=False, staging_root=None):
         if type(max_requests) is not int or max_requests<1 or type(max_header_bytes) is not int or max_header_bytes<1:
@@ -1103,6 +1105,10 @@ class Service(ThreadingHTTPServer):
         # no use for reverse DNS, which can block startup on macOS runners.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = "localhost", self.server_address[1]
+
+    def service_actions(self):
+        # serve_forever calls this in every round, at least twice a second.
+        if self.stop_requested: raise KeyboardInterrupt
 
     @property
     def _stopping(self):
@@ -2477,21 +2483,29 @@ def read_owner_channel(stream, store, limit=4096):
 STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGBREAK")  # SIGBREAK: a Windows console's Ctrl+Break
 
 
-def stop_on_signals():
-    """Make a stop signal end serve_forever as Ctrl+C does, so main's orderly shutdown runs (jobs cancelled and closed,
-    staging removed, workbooks closed). Once one arrives, further stop signals are ignored so they cannot interrupt
-    that shutdown. On Windows, Popen.terminate and QProcess::kill end the process without a signal: its staging
-    directory is then removed by the next service's sweep_terminated."""
-    import signal
-    present = [getattr(signal, name) for name in STOP_SIGNALS if hasattr(signal, name)]
+def stop_on_signals(server):
+    """From this call on, make a stop signal end serve_forever as Ctrl+C does, so main's orderly shutdown runs (jobs
+    cancelled and closed, staging removed, workbooks closed). An earlier signal, while the service is being created,
+    still has Python's default effect and skips that shutdown. Only the first signal raises, so later ones cannot
+    interrupt it.
+
+    The exception ends the wait for requests at once, but Python discards it when the signal arrives in code whose
+    exceptions are only reported, such as a __del__. The request is therefore recorded on the server first, and
+    service_actions raises it again. The handler takes no lock, because it can interrupt code that holds it.
+
+    On Windows, Popen.terminate and QProcess::kill end the process without a signal: its staging directory is then
+    removed by the next service's sweep_terminated."""
     def stop(signum, frame):
-        for number in present:
-            try: signal.signal(number, signal.SIG_IGN)
-            except (OSError, ValueError): pass
+        if server.stop_requested: return
+        server.stop_requested = True
         raise KeyboardInterrupt
-    for number in present:
-        try: signal.signal(number, stop)
-        except (OSError, ValueError): pass  # not available in this process or platform
+    _handle_stop_signals(stop)
+
+
+def _handle_stop_signals(action):
+    for name in STOP_SIGNALS:
+        try: signal.signal(getattr(signal, name), action)
+        except (AttributeError, OSError, ValueError): pass  # not available in this process or platform
 
 
 def main():
@@ -2513,15 +2527,20 @@ def main():
                   file=sys.stderr, flush=True)
             sys.exit(2)
         threading.Thread(target=read_owner_channel,args=(owner,server.approved_code),daemon=True).start()
-    # Only the launching parent receives this credential through its private pipe.
-    print(encoded({"url": f"http://127.0.0.1:{server.server_port}", "token": server.token, "api_version": 1}), flush=True)
     try:
-        stop_on_signals()
+        # Before the ready line: the parent may stop the service as soon as it has read it.
+        stop_on_signals(server)
+        # Only the launching parent receives this credential through its private pipe.
+        print(encoded({"url": f"http://127.0.0.1:{server.server_port}", "token": server.token, "api_version": 1}), flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        # After an error no signal has arrived yet. One that arrives now must not interrupt the shutdown.
+        server.stop_requested = True
         server.server_close()
+        # Python restores the default action while it exits, and a late signal would then change the exit code.
+        _handle_stop_signals(signal.SIG_IGN)
 
 
 if __name__ == "__main__":

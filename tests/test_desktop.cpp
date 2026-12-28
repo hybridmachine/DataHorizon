@@ -80,7 +80,9 @@
 #include <QStyleOptionViewItem>
 #include <QTemporaryDir>
 #include <QTest>
+#include <functional>
 #include <memory>
+#include <utility>
 
 class ViewportCalculationServer : public QTcpServer {
 public:
@@ -267,6 +269,10 @@ public:
     bool calculations = false;  // treat calculation jobs as the held job instead of imports
     int busyAnswers = 0;        // calculation starts still to refuse with JOB_BUSY, unforwarded
     int refused = 0, forwardedStarts = 0;
+    // Orders the requests by what was answered instead of by time: the start is forwarded once the first cancel has
+    // been answered, and until the service has accepted a cancel, a poll is answered here with the running job that
+    // the start reported. The client then sees a job that runs until it is cancelled, however fast the service is.
+    bool runUntilCancelled = false;
     explicit HeldStartProxy(const QJsonObject &service) : m_upstream(this) {
         m_upstream.configure(service["url"].toString(),service["token"].toString());
         connect(this,&QTcpServer::newConnection,this,[this] {
@@ -287,10 +293,18 @@ public:
                     --busyAnswers;++refused;const QByteArray bytes="{\"code\":\"JOB_BUSY\",\"message\":\"Another preparation job is running\"}";
                     socket->write("HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(bytes.size())+"\r\n\r\n"+bytes);socket->disconnectFromHost();return;
                 }
+                if(runUntilCancelled && job && !post && !m_running.isEmpty() && !cancelErrors.contains(QString())) {
+                    const auto bytes=QJsonDocument(m_running).toJson(QJsonDocument::Compact);
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(bytes.size())+"\r\n\r\n"+bytes);socket->disconnectFromHost();return;
+                }
                 if(start)++forwardedStarts;
-                QTimer::singleShot(start?startDelayMs:0,this,[this,guarded,path,body,post,start,job] {
+                auto forward=[this,guarded,path,body,post,start,job] {
                     m_upstream.request(path,body,[this,guarded,path,start,job](QJsonObject result,QString error) {
-                        if(job && path.endsWith("/cancel")) cancelErrors.append(error);
+                        if(start && result["status"]=="running") m_running=result;
+                        if(job && path.endsWith("/cancel")) {
+                            cancelErrors.append(error);
+                            if(m_heldStart) QTimer::singleShot(0,this,std::exchange(m_heldStart,nullptr));
+                        }
                         else if(error.isEmpty() && (start || job) && !path.endsWith("/release") && result["status"].isString()) lastStatus=result["status"].toString();
                         if(!guarded) return;
                         const auto bytes=QJsonDocument(error.isEmpty() || !result.isEmpty()?result:QJsonObject{{"code","UNAVAILABLE"},{"message",error}})
@@ -299,12 +313,16 @@ public:
                             +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(bytes.size())+"\r\n\r\n"+bytes);
                         guarded->disconnectFromHost();
                     },post);
-                });
+                };
+                if(start && runUntilCancelled && cancelErrors.isEmpty()) m_heldStart=forward;
+                else QTimer::singleShot(start?startDelayMs:0,this,forward);
             });
         });
     }
 private:
     RestClient m_upstream;
+    std::function<void()> m_heldStart;
+    QJsonObject m_running;
 };
 
 class DelayedCloseProxy : public QTcpServer {
@@ -4765,7 +4783,10 @@ private slots:
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
         MainWindow owner(ownerOptions); observeOwnedServiceStartup(owner,service); QSignalSpy serviceReady(&owner,&MainWindow::serviceReady);
         QTRY_COMPARE_WITH_TIMEOUT(serviceReady.count(),1,10000);
-        HeldStartProxy proxy(service); QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        // The window sends the second cancel and its polls over separate connections, so a poll can overtake the cancel
+        // and find the job completed. That order is harmless (the window imports nothing), but it cannot show that the
+        // second cancel stopped the job. The proxy therefore keeps the job running until the service accepts a cancel.
+        HeldStartProxy proxy(service); proxy.runUntilCancelled=true; QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
         StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
         options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
         MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);
@@ -4773,8 +4794,8 @@ private slots:
         QSignalSpy opened(&window,&MainWindow::workbookReady); window.openBook(temp.filePath("early-cancel.dhwb"),true);
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         QSignalSpy changed(&window,&MainWindow::operationFinished);
-        // A valid import within the 10,000-cell limit, so the job can only end
-        // cancelled because the service accepted a cancel for it.
+        // A valid import within the 10,000-cell limit, so the job can only end cancelled because the service accepted a
+        // cancel for it. It accepts one for a job that has just completed as well, and then discards the result.
         QByteArray csv; for(int row=0;row<2000;++row) csv+="1,2,3,4\n";
         window.importCsvBytes(csv,"utf-8",",");
         auto *progress=window.findChild<QProgressDialog *>("csvPreparationProgress"); QVERIFY(progress); QVERIFY(progress->isVisible());
