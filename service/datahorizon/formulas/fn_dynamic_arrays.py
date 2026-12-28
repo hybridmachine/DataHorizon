@@ -50,8 +50,6 @@ from .registry import register_function
 from .xpath1 import XPathError, evaluate_xpath
 
 
-_NA_ERROR = FormulaError("#N/A")
-
 # ---------------------------------------------------------------------------
 # Shared catalog example fixtures (A1 is always reserved for the formula)
 # ---------------------------------------------------------------------------
@@ -182,7 +180,7 @@ def _scalar_arg_allow_error(calc, node, sheet: str) -> Any:
             raise
         return err
     if val is OMITTED:
-        return _NA_ERROR
+        return FormulaError("#N/A")
     if isinstance(val, str):
         calc.text_work(val)
         return bounded_text(val)
@@ -486,7 +484,7 @@ def fn_expand(calc, args, sheet):
     if len(args) >= 4 and not _is_missing(args[3]):
         pad_with = _scalar_arg_allow_error(calc, args[3], sheet)
     else:
-        pad_with = _NA_ERROR
+        pad_with = FormulaError("#N/A")
 
     if target_rows == h and target_cols == w:
         return arr
@@ -523,6 +521,7 @@ def fn_hstack(calc, args, sheet):
     max_h = max(a.height for a in arrays)
     total_w = sum(a.width for a in arrays)
     _check_spill_size(max_h, total_w)
+    missing = FormulaError("#N/A")
     out_rows = []
     for r in range(max_h):
         if r % 64 == 0:
@@ -532,7 +531,7 @@ def fn_hstack(calc, args, sheet):
             if r < a.height:
                 row_parts.extend(a.rows[r])
             else:
-                row_parts.extend((_NA_ERROR,) * a.width)
+                row_parts.extend((missing,) * a.width)
         out_rows.append(tuple(row_parts))
     return ArrayValue(out_rows)
 
@@ -555,10 +554,11 @@ def fn_vstack(calc, args, sheet):
     max_w = max(a.width for a in arrays)
     total_h = sum(a.height for a in arrays)
     _check_spill_size(total_h, max_w)
+    missing = FormulaError("#N/A")
     out_rows = []
     written = 0
     for a in arrays:
-        pad = (_NA_ERROR,) * (max_w - a.width)
+        pad = (missing,) * (max_w - a.width)
         for row in a.rows:
             if written % 64 == 0:
                 calc.check()
@@ -655,7 +655,7 @@ def _wrap_vector(calc, args, sheet: str, *, by_cols: bool) -> ArrayValue:
     if len(args) >= 3 and not _is_missing(args[2]):
         pad_with = _scalar_arg_allow_error(calc, args[2], sheet)
     else:
-        pad_with = _NA_ERROR
+        pad_with = FormulaError("#N/A")
 
     items = list(vec.iter_flat())
     n = len(items)
@@ -1159,7 +1159,7 @@ def fn_textsplit(calc, args, sheet):
     if len(args) >= 6 and not _is_missing(args[5]):
         pad_with = _scalar_arg_allow_error(calc, args[5], sheet)
     else:
-        pad_with = _NA_ERROR
+        pad_with = FormulaError("#N/A")
 
     flags = re.IGNORECASE if match_mode == 1 else 0
     if row_delims is not None:

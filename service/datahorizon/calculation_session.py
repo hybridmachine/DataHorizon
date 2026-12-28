@@ -7,10 +7,13 @@ native format v9 unchanged.
 """
 
 from collections import OrderedDict
+from dataclasses import replace
 import threading
 
 from .calculation_index import DependentsIndex
 from .formula import FormulaError
+from .formulas.arrays import ArrayValue
+from .formulas.errors import without_frames
 from .temporal import utc_clock
 
 OVERFLOW_CACHE_LIMIT = 16_384
@@ -33,8 +36,55 @@ def _values_equal(a, b) -> bool:
     return a == b
 
 
+def _rows_equal(a, b) -> bool:
+    """As a == b for the rows of two arrays, but errors are equal by value: a kept one is always a copy."""
+    return a == b or len(a) == len(b) and all(
+        len(left) == len(right) and all(
+            x == y or isinstance(x, FormulaError) and _values_equal(x, y) for x, y in zip(left, right))
+        for left, right in zip(a, b))
+
+
+def _keeper():
+    """without_frames for many values at once. Equal errors get the same copy: thousands may fill a large array.
+
+    The caller must hold the values as long as it uses the function."""
+    copies = {}
+
+    def keep(value):
+        if not isinstance(value, FormulaError):
+            return value
+        copy = copies.get(id(value))
+        if copy is None:
+            same = type(value), value.args, tuple(sorted(vars(value).items()))
+            copy = copies.get(same)
+            if copy is None:
+                copy = copies[same] = without_frames(value)
+            copies[id(value)] = copy
+        return copy
+    return keep
+
+
+def _keep_entry(entry, keep):
+    """(origin, value) of a spilled cell. Most are not errors and need no other tuple."""
+    return (entry[0], keep(entry[1])) if isinstance(entry[1], FormulaError) else entry
+
+
+def _spill_without_frames(rect, keep, copy_of=None):
+    """A copy of a rectangle whose array contains errors."""
+    array = ArrayValue([[keep(value) for value in row] for row in rect.array.rows])
+    return replace(rect, array=array, errors=True, copy_of=copy_of)
+
+
+def spill_to_read(rect):
+    """A kept rectangle for a calculator, which may raise the errors in its array."""
+    return _spill_without_frames(rect, _keeper(), copy_of=rect) if rect is not None and rect.errors else rect
+
+
 class SessionCalculationStore:
-    """In-memory session overlay paired with a Workbook's persistent CalculationStore."""
+    """In-memory session overlay paired with a Workbook's persistent CalculationStore.
+
+    Results live until an edit or refresh, so errors go in and out as copies: neither the formula that raised one nor a
+    reader that raises it again leaves its frames here. Only kept_spill_rect and snapshot_for_worker give the kept errors."""
 
     def __init__(self, clock_source=None):
         self._lock = threading.RLock()
@@ -60,6 +110,8 @@ class SessionCalculationStore:
         self._spills_by_sheet: dict[str, dict[tuple, object]] = {}
         # sheet_id -> {(sheet_id, row, col): (origin_key, value)}
         self._spilled_by_sheet: dict[str, dict[tuple, tuple]] = {}
+        # Sheets whose spilled cells may contain errors. The cells of the others are handed out without looking at each.
+        self._error_sheets: set[str] = set()
         # sheet_id -> {origin_key: (sheet, r1, c1, r2, c2)}
         self._failed_spills_by_sheet: dict[str, dict[tuple, tuple]] = {}
 
@@ -140,6 +192,7 @@ class SessionCalculationStore:
     def _clear_spills_locked(self):
         self._spills_by_sheet.clear()
         self._spilled_by_sheet.clear()
+        self._error_sheets.clear()
         self._failed_spills_by_sheet.clear()
 
     def _clear_overflow_locked(self):
@@ -179,6 +232,7 @@ class SessionCalculationStore:
                 spilled.pop(coord, None)
             if not spilled:
                 self._spilled_by_sheet.pop(sheet_id, None)
+                self._error_sheets.discard(sheet_id)
 
     def _clear_all_locked(self):
         self._results.clear()
@@ -290,7 +344,9 @@ class SessionCalculationStore:
             invalidated: set[tuple] = set()
             entries = list(entries)
             published_keys = {key for key, *_ in entries}
+            keep = _keeper()
             for key, value, rects, kind in entries:
+                value = keep(value)
                 if kind == "overflow":
                     # Never store overflow entries in the unbounded _results/_index maps.
                     if key in self._results or key in self._kinds or key in self._clock_recheck:
@@ -330,6 +386,7 @@ class SessionCalculationStore:
 
             spill_origins = set()
             changed_spill_rects = []
+            unchanged = set()
             if spills:
                 for origin, rect in spills.items():
                     prev_rect = self._spills_by_sheet.get(origin[0], {}).get(origin)
@@ -340,19 +397,28 @@ class SessionCalculationStore:
                         and prev_rect.c1 == rect.c1
                         and prev_rect.r2 == rect.r2
                         and prev_rect.c2 == rect.c2
-                        and prev_rect.array.rows == rect.array.rows
+                        and (rect.copy_of is prev_rect or _rows_equal(prev_rect.array.rows, rect.array.rows))
                     )
                     spill_origins.add(origin)
-                    if not same_rect:
+                    if same_rect:
+                        unchanged.add(origin)
+                    else:
                         self._prune_origin_spills_locked(origin)
+                        if any(isinstance(value, FormulaError) for value in rect.array.iter_flat()):
+                            rect = _spill_without_frames(rect, keep)
                         self._spills_by_sheet.setdefault(origin[0], {})[origin] = rect
                         changed_spill_rects.append((rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2))
                         changed = True
             if spilled_cells:
                 for coord, entry in spilled_cells.items():
                     sheet_map = self._spilled_by_sheet.setdefault(coord[0], {})
-                    if sheet_map.get(coord) != entry:
-                        sheet_map[coord] = entry
+                    kept = sheet_map.get(coord)
+                    if kept is not None and kept[0] == entry[0] and entry[0] in unchanged:
+                        continue  # As in the array that was compared above. An error here is another object.
+                    if kept != entry and (kept is None or not _rows_equal((kept,), (entry,))):
+                        sheet_map[coord] = _keep_entry(entry, keep)
+                        if isinstance(entry[1], FormulaError):
+                            self._error_sheets.add(coord[0])
                         changed = True
             if failed_spills:
                 for origin, frect in failed_spills.items():
@@ -396,10 +462,14 @@ class SessionCalculationStore:
             self._blocked_cache = frozenset(self._index.affected(rects) | set(self._clock_recheck))
         return self._blocked_cache
 
-    def spill_rect(self, origin):
+    def kept_spill_rect(self, origin):
+        """The rectangle itself, to see whether it was replaced. Its errors must not be raised."""
         with self._lock:
             sheet_map = self._spills_by_sheet.get(origin[0])
             return None if sheet_map is None else sheet_map.get(origin)
+
+    def spill_rect(self, origin):
+        return spill_to_read(self.kept_spill_rect(origin))
 
     def failed_spill_rect(self, origin):
         with self._lock:
@@ -417,10 +487,10 @@ class SessionCalculationStore:
             if key in self._blocked_set_locked():
                 return False, None, None
             if key in self._results:
-                return True, self._results[key], self._kinds.get(key, "dependent")
+                return True, without_frames(self._results[key]), self._kinds.get(key, "dependent")
             if key in self._overflow:
                 self._overflow.move_to_end(key)
-                return True, self._overflow[key], "overflow"
+                return True, without_frames(self._overflow[key]), "overflow"
             return False, None, None
 
     def result(self, key) -> tuple[bool, object]:
@@ -434,10 +504,10 @@ class SessionCalculationStore:
             out = {}
             for key in self._results_by_sheet.get(sheet_id, ()):
                 if r1 <= key[1] <= r2 and c1 <= key[2] <= c2 and key not in blocked:
-                    out[key] = (self._results[key], self._kinds.get(key, "dependent"))
+                    out[key] = (without_frames(self._results[key]), self._kinds.get(key, "dependent"))
             for key in self._overflow_by_sheet.get(sheet_id, ()):
                 if r1 <= key[1] <= r2 and c1 <= key[2] <= c2 and key not in out:
-                    out[key] = (self._overflow[key], "overflow")
+                    out[key] = (without_frames(self._overflow[key]), "overflow")
             return out
 
     def results_in(self, rectangle) -> dict:
@@ -452,6 +522,7 @@ class SessionCalculationStore:
             # A viewport may cover one child of a 65,536-cell spill. Probe
             # the smaller set, including noncontiguous projected rows.
             rows = range(r1, r2 + 1) if allowed_rows is None else allowed_rows
+            keep = _keeper() if sheet_id in self._error_sheets else None
             if len(rows) * (c2 - c1 + 1) < len(sheet_map):
                 out = {}
                 for row in rows:
@@ -459,7 +530,7 @@ class SessionCalculationStore:
                         coord = (sheet_id, row, col)
                         entry = sheet_map.get(coord)
                         if entry is not None:
-                            out[coord] = entry
+                            out[coord] = entry if keep is None else _keep_entry(entry, keep)
                 return out
             out = {}
             for coord, entry in sheet_map.items():
@@ -471,7 +542,7 @@ class SessionCalculationStore:
                         continue
                 elif not (r1 <= row <= r2):
                     continue
-                out[coord] = entry
+                out[coord] = entry if keep is None else _keep_entry(entry, keep)
             return out
 
     def snapshot_for_worker(self) -> tuple[dict, dict, dict, object, dict, dict]:
@@ -500,11 +571,15 @@ class SessionCalculationStore:
         """Atomic copy of (resolved_results, {sheet_id: spilled_cells_map}) for read-only snapshot jobs."""
         with self._lock:
             blocked = self._blocked_set_locked()
-            results = {key: value for key, value in self._results.items() if key not in blocked}
+            keep = _keeper()
+            results = {key: keep(value) if isinstance(value, FormulaError) else value
+                       for key, value in self._results.items() if key not in blocked}
             for key, value in self._overflow.items():
                 if key not in results:
-                    results[key] = value
-            spilled_by_sheet = {sid: dict(cells) for sid, cells in self._spilled_by_sheet.items()}
+                    results[key] = keep(value)
+            spilled_by_sheet = {sid: {coord: _keep_entry(entry, keep) for coord, entry in cells.items()}
+                                if sid in self._error_sheets else dict(cells)
+                                for sid, cells in self._spilled_by_sheet.items()}
             return results, spilled_by_sheet
 
     def counts(self) -> tuple[int, int]:

@@ -119,7 +119,7 @@ class Calculator:
         self.is_row_hidden = is_row_hidden
         self.resolve_name = resolve_name
         self.resolve_table = resolve_table
-        self.rng = rng if rng is not None else random.Random()
+        self._rng = rng
         self._prepare_spills = prepare_spills
         self._spills_prepared_sheets: set[str] = set()
         self.current_cell: tuple[str, int, int] | None = None
@@ -138,9 +138,18 @@ class Calculator:
         self.lambda_depth = 0
         self._active_names: set[str] = set()
         self._name_depth = 0
+        # The tree of the formula that read just returned, when read had to parse it (CollectingCalculator._input).
+        self.trees: dict[tuple, tuple] = {}
         self.spills: dict[tuple, SpillRect] = {}
         self.spilled_cells: dict[tuple, tuple[tuple, Any]] = {}
         self.failed_spills: dict[tuple, tuple[str, int, int, int, int]] = {}
+
+    @property
+    def rng(self):
+        """The random generator, created at its first use: seeding one costs more than most formulas."""
+        if self._rng is None:
+            self._rng = random.Random()
+        return self._rng
 
     def ensure_spills(self, sheet: str) -> None:
         """Prepare deterministic spills for ``sheet`` once per calculator before reading it."""
@@ -296,7 +305,8 @@ class Calculator:
             if held:
                 item, tree = held
             else:
-                item, tree = self.read(sheet, row, col), None
+                item = self.read(sheet, row, col)
+                tree = self.trees.pop(key, None)
                 if item:
                     self.bytes += len(item["source"].encode())
                     if self.bytes > 8 * 1024 * 1024:

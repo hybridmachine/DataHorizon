@@ -19,7 +19,6 @@ from .errors import FormulaError
 from .registry import register_function
 
 _MAX_MATRIX_DIM = 256
-_NA = FormulaError("#N/A")
 
 
 # ---------------------------------------------------------------------------
@@ -814,7 +813,7 @@ def _solve_ols(
         se_rev: list[Any] = [0.0] * k
         for i in range(r_x):
             se_rev[perm[i]] = FormulaError("#DIV/0!", "Degrees of freedom is zero")
-        se_b: Any = FormulaError("#DIV/0!", "Degrees of freedom is zero") if const else _NA
+        se_b: Any = FormulaError("#DIV/0!", "Degrees of freedom is zero") if const else FormulaError("#N/A")
     else:
         mse = ss_resid / df
         sey = _finite(math.sqrt(max(0.0, mse)), f"{context} standard error overflow")
@@ -848,9 +847,9 @@ def _solve_ols(
                 st_mu_sq += v * v
             se_b = _finite(math.sqrt(max(0.0, mse * (1.0 / n + st_mu_sq))), f"{context} intercept SE overflow")
         else:
-            se_b = _NA
+            se_b = FormulaError("#N/A")
 
-    pad = [_NA] * max(0, k - 1)
+    pad = [FormulaError("#N/A")] * max(0, k - 1)
     row2: list[Any] = [*se_rev, se_b]
     row3: list[Any] = [r2, sey, *pad]
     row4: list[Any] = [f_stat, float(df), *pad]

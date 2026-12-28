@@ -42,6 +42,18 @@ class FormulaError(Exception):
         self.timeout = timeout
 
 
+def without_frames(value):
+    """The value, or for an error a copy that holds no frames.
+
+    An error that was raised refers to the frames it passed, also through the errors it was raised from, and they refer
+    to the calculator and its reader. Raising it again adds more. So an error that is kept is never the raised one."""
+    if not isinstance(value, FormulaError):
+        return value
+    error = type(value).__new__(type(value), *value.args)  # Not the constructor: a subclass can have another one.
+    vars(error).update(vars(value))
+    return error
+
+
 class Unmaintainable(FormulaError):
     """Neither the strict parser nor the lenient scanner can find this formula's references."""
 

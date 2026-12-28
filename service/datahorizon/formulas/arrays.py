@@ -9,8 +9,6 @@ from .refs import ReferenceValue, split_sheet_prefix
 
 MAX_SPILL_CELLS = 65_536
 
-_NA_ERROR = FormulaError("#N/A")
-
 
 class ArrayValue:
     """Immutable 2D spreadsheet array value wrapping a non-empty rectangular tuple of tuples."""
@@ -125,6 +123,7 @@ def _expand_array(
     h, w = arr.height, arr.width
     if h == out_h and w == out_w:
         return arr
+    missing = FormulaError("#N/A")  # Not one for all calls: an error that is raised keeps the frames it passed.
     rows_out: list[tuple[Any, ...]] = []
     for r in range(out_h):
         if check is not None and r % 64 == 0:
@@ -136,13 +135,13 @@ def _expand_array(
         else:
             src_row = None
         if src_row is None:
-            rows_out.append((_NA_ERROR,) * out_w)
+            rows_out.append((missing,) * out_w)
         elif w == 1:
             rows_out.append((src_row[0],) * out_w)
         elif w >= out_w:
             rows_out.append(src_row[:out_w])
         else:
-            rows_out.append(src_row + (_NA_ERROR,) * (out_w - w))
+            rows_out.append(src_row + (missing,) * (out_w - w))
     return ArrayValue(rows_out)
 
 
@@ -188,6 +187,7 @@ def broadcast_map(
     out_h, out_w = broadcast_shapes([a.shape for a in coerced])
     dims = [(a.height, a.width, a.rows) for a in coerced]
 
+    missing = FormulaError("#N/A")
     out_rows: list[tuple[Any, ...]] = []
     steps = 0
     for r in range(out_h):
@@ -206,13 +206,13 @@ def broadcast_map(
                 else:
                     rr = -1
                 if rr < 0:
-                    elem: Any = _NA_ERROR
+                    elem: Any = missing
                 elif w == 1:
                     elem = rows[rr][0]
                 elif c < w:
                     elem = rows[rr][c]
                 else:
-                    elem = _NA_ERROR
+                    elem = missing
                 if isinstance(elem, FormulaError):
                     if elem.code not in CELL_ERRORS:
                         raise elem

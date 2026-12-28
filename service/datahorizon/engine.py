@@ -1873,7 +1873,7 @@ class Workbook(CellReader):
             return False, set()
         session_batch = list(session_batch)
         published_keys = {key for key, *_ in session_batch}
-        known = {origin: self.session.spill_rect(origin) for origin in spills or ()}
+        known = {origin: self.session.kept_spill_rect(origin) for origin in spills or ()}
         changed, invalidated = self.session.publish(
             session_batch,
             spills=spills,
@@ -1881,7 +1881,7 @@ class Workbook(CellReader):
             failed_spills=failed_spills,
         )
         grown = [(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2) for origin, rect in (spills or {}).items()
-                 if self.session.spill_rect(origin) is not known[origin]]
+                 if self.session.kept_spill_rect(origin) is not known[origin]]
         if grown:
             from . import view_reads
             view_reads.filled(self, grown, invalidated | (self.index.affected(grown) if self.index is not None else set()))

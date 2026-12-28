@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Array geometry, obstruction checks and A1# spill reference resolution."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .arrays import ArrayValue
@@ -39,6 +39,9 @@ class SpillRect(ArrayBounds):
     """Calculated projection shared by fixed and dynamic array formulas."""
 
     array: ArrayValue
+    # Set by the session store: the array it keeps contains errors, and the kept rectangle that a copy was made of.
+    errors: bool = field(default=False, compare=False)
+    copy_of: "SpillRect | None" = field(default=None, compare=False, repr=False)
 
     def value_at(self, row: int, col: int) -> Any:
         return self.array.rows[row - self.r1][col - self.c1]

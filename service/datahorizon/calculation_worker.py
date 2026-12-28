@@ -2,6 +2,8 @@
 """Recover and prioritize missing stored and session-local formula results in the background."""
 from collections import deque
 from contextlib import closing, contextmanager
+from functools import partial
+import json
 import logging
 from pathlib import Path
 import sqlite3
@@ -9,17 +11,23 @@ import threading
 import time
 
 from . import engine, live_sources
+from .calculation_blocks import SEEKS, BlockCache, block_rows
 from .calculation_freshness import missing_block_digests
 from .calculation_results import CollectingCalculator, StoreCalculator
+from .calculation_session import spill_to_read
 from .calculation_store import BLOCK_ROWS, CalculationStore, blocks
 from .formula import FormulaError
 from .formulas.arrays import ArrayValue
+from .formulas.errors import without_frames
 from .formulas.lambda_env import OMITTED, EtaFunctionValue, LambdaValue
 
 PAGE_CELLS = 1024
 CLEAN_PAGES_PER_CONNECTION = 16
 BATCH_RESULTS = 128
 MAX_VISIBLE_RANGES = 16
+# A batch over fewer rows reads too few cells of each column to pay for loading blocks: with 60 columns of formulas it
+# covers three rows. Measured on sheets of 6 to 60 columns: blocks save from 13 to 16 rows on and cost more below 10.
+MIN_BLOCK_ROWS = 12
 
 
 class _Restart(Exception):
@@ -39,7 +47,10 @@ class _BatchFull(Exception):
 
 
 class _SessionSnapshot:
-    """Read-only view of resolved session entries and spills for one optimistic worker pass."""
+    """Read-only view of resolved session entries and spills for one optimistic worker pass.
+
+    Errors are handed out as copies, as SessionCalculationStore does. Every formula has its own calculator and each asks
+    for the arrays, so an array with errors is copied once and the copy is used until release."""
 
     def __init__(self, results, kinds, clock, spills=None, failed_spills=None):
         self._results = results
@@ -47,12 +58,22 @@ class _SessionSnapshot:
         self._clock = clock
         self._spills = spills or {}
         self._failed_spills = failed_spills or {}
+        self._copies = {}
+
+    def release(self):
+        """Forget the copies when a batch ends: its formulas may have raised errors in them, which hold their frames."""
+        self._copies.clear()
 
     def current_clock(self):
         return self._clock
 
     def spill_rect(self, origin):
-        return self._spills.get(origin)
+        rect = self._spills.get(origin)
+        if rect is None or not rect.errors:
+            return rect
+        if origin not in self._copies:
+            self._copies[origin] = spill_to_read(rect)
+        return self._copies[origin]
 
     def failed_spill_rect(self, origin):
         return self._failed_spills.get(origin)
@@ -62,12 +83,12 @@ class _SessionSnapshot:
 
     def result_with_kind(self, key):
         if key in self._results:
-            return True, self._results[key], self._kinds.get(key, "dependent")
+            return True, without_frames(self._results[key]), self._kinds.get(key, "dependent")
         return False, None, None
 
     def result(self, key):
         if key in self._results:
-            return True, self._results[key]
+            return True, without_frames(self._results[key])
         return False, None
 
     def results_in_with_kind(self, rectangle):
@@ -75,19 +96,49 @@ class _SessionSnapshot:
         out = {}
         for key, value in self._results.items():
             if key[0] == sheet_id and r1 <= key[1] <= r2 and c1 <= key[2] <= c2:
-                out[key] = (value, self._kinds.get(key, "dependent"))
+                out[key] = (without_frames(value), self._kinds.get(key, "dependent"))
         return out
 
     def results_in(self, rectangle):
         return {k: v for k, (v, _) in self.results_in_with_kind(rectangle).items()}
 
 
+# The loaders take no reader: a cache that referred to its own reader would keep up to 32 MiB until cyclic GC runs.
+def _load_cells(db, sheet, col, first_row, last_row):
+    return block_rows(db, "SELECT row,source,kind,nullif(style,'{}') FROM cells "
+                      f"WHERE sheet_id=? AND col=? AND row IN ({SEEKS})", (sheet, col, *range(first_row, last_row + 1)))
+
+
+def _load_results(db, schema, sheet, col, first_row, last_row):
+    return block_rows(
+        db,
+        f"SELECT row,kind,value,message FROM {schema}.dh_calc_results "
+        f"WHERE sheet=(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) AND col=? AND row IN ({SEEKS})",
+        (sheet, col, *range(first_row, last_row + 1)),
+    )
+
+
+class _BlockStore(CalculationStore):
+    """The store as one reader sees it: single results come from blocks. Results of its batch are in _Calculator.staged."""
+
+    def __init__(self, db, schema):
+        super().__init__(db, schema)
+        self.blocks = BlockCache(partial(_load_results, db, schema))
+
+    def _stored(self, key):
+        return self.blocks.get(*key, lambda: super(_BlockStore, self)._stored(key))
+
+
 class _Reader(engine.CellReader):
+    """Reads of one batch. Whatever it caches is discarded with the batch when anything changed since the reader was
+    opened: CalculationWorker.check_state and Workbook.store_write compare the state taken before that."""
+
     def __init__(self, db, private_store, session_snapshot=None, spill_candidates=None):
         self.db = db
         if private_store:
             db.execute("ATTACH DATABASE ? AS dhcalc", (private_store.as_uri() + "?mode=ro",))
-        self.store = CalculationStore(db, "dhcalc" if private_store else "main")
+        self.store = _BlockStore(db, "dhcalc" if private_store else "main")
+        self._blocks = BlockCache(partial(_load_cells, db))
         self.session = session_snapshot
         self.index = None
         self._spill_candidates = spill_candidates or {}
@@ -98,6 +149,31 @@ class _Reader(engine.CellReader):
 
     def sheet_order(self):
         return [(row[0], row[1]) for row in self.db.execute("SELECT id,name FROM sheets ORDER BY position,id")]
+
+    def expect(self, keys):
+        """Read in blocks only when the next batch of these formulas covers enough rows."""
+        enabled = len({key[:2] for key in keys[:BATCH_RESULTS]}) >= MIN_BLOCK_ROWS
+        self._blocks.enabled = self.store.blocks.enabled = enabled
+
+    def release(self):
+        """Forget blocks and copies when the batch ends. An error among its results can refer to this reader."""
+        self._blocks.release()
+        self.store.blocks.release()
+        if self.session is not None:
+            self.session.release()
+
+    def raw(self, sheet, row, col):
+        """As CellReader.raw. A block keeps the stored text, so only a cell that is read can be found invalid.
+        Most cells have no style: SQLite gives NULL for it, which a column that is NOT NULL cannot hold otherwise."""
+        data = self._blocks.get(sheet, row, col, lambda: self.db.execute(
+            "SELECT source,kind,nullif(style,'{}') FROM cells WHERE sheet_id=? AND row=? AND col=?",
+            (sheet, row, col)).fetchone())
+        if data is None:
+            return None
+        try:
+            return {"source": data[0], "kind": data[1], "style": {} if data[2] is None else json.loads(data[2])}
+        except (ValueError, TypeError) as error:
+            raise engine.EngineError("INVALID_INPUT", "Invalid externally stored cell metadata") from error
 
     def _prepare_sheet_spills(self, calc, sheet):
         if sheet in calc._spills_prepared_sheets:
@@ -358,6 +434,7 @@ def _drain_continuation(
     to their SQL scan rather than abandoning remaining targets in the rectangle or page.
     """
     session_resolved = session_resolved or {}
+    reader.expect(continuation[-BATCH_RESULTS:])
     chunk = []
     while continuation and len(chunk) < BATCH_RESULTS:
         checkpoint()
@@ -366,6 +443,7 @@ def _drain_continuation(
             chunk.append(key)
     if not chunk:
         return None, False
+    reader.expect(chunk)  # Of the keys above, those that are resolved are not evaluated.
     done, _, stop_idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, sub_following = _evaluate_keys(
         db,
         reader,
@@ -435,6 +513,7 @@ def evaluate_page(
                 return 1
             return 0
         db.set_progress_handler(interrupt, 2048)
+        reader = None
         try:
             reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
             session_resolved = session_snapshot._results if session_snapshot is not None else {}
@@ -464,6 +543,7 @@ def evaluate_page(
                     break
                 cursor = last
             if missing_coords:
+                reader.expect([key for key in missing_coords if key not in session_resolved])
                 done, last_coord, _, _, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following = _evaluate_keys(
                     db,
                     reader,
@@ -490,6 +570,9 @@ def evaluate_page(
             if "interrupted" in str(err).lower():
                 checkpoint()
             raise
+        finally:
+            if reader is not None:
+                reader.release()
 
 
 def evaluate_rectangle(
@@ -514,6 +597,7 @@ def evaluate_rectangle(
                 return 1
             return 0
         db.set_progress_handler(interrupt, 2048)
+        reader = None
         try:
             reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
             session_resolved = session_snapshot._results if session_snapshot is not None else {}
@@ -544,6 +628,7 @@ def evaluate_rectangle(
             coords = [(sheet, r, c) for r, c in rows if (sheet, r, c) not in session_resolved]
             if not coords:
                 return True, [], [], [], {}, {}, {}
+            reader.expect(coords)
             done, _, _, _, batch, session_batch, spills, spilled_cells, failed_spills, _, following = _evaluate_keys(
                 db,
                 reader,
@@ -562,6 +647,9 @@ def evaluate_rectangle(
             if "interrupted" in str(err).lower():
                 checkpoint()
             raise
+        finally:
+            if reader is not None:
+                reader.release()
 
 
 def evaluate_clock_keys(
@@ -584,8 +672,10 @@ def evaluate_clock_keys(
                 return 1
             return 0
         db.set_progress_handler(interrupt, 2048)
+        reader = None
         try:
             reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
+            reader.expect(keys)
             done, _, _, _, batch, session_batch, spills, spilled_cells, failed_spills, _, _ = _evaluate_keys(
                 db,
                 reader,
@@ -602,6 +692,9 @@ def evaluate_clock_keys(
             if "interrupted" in str(err).lower():
                 checkpoint()
             raise
+        finally:
+            if reader is not None:
+                reader.release()
 
 
 class CalculationWorker:
