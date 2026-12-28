@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from datahorizon import query_storage
 from datahorizon.client import LocalService
@@ -167,6 +169,114 @@ class ShutdownTests(unittest.TestCase):
             self.assertFalse(directory.exists())
         finally:
             service.close()
+
+
+# Runs the service's main in a child process after the lines in {setup}, which decide where the stop signal arrives.
+SIGNALLED_SERVICE = """
+import signal, sys
+sys.path.insert(0, sys.argv.pop(1))
+from datahorizon import service
+def stop(): signal.raise_signal(signal.SIGTERM)  # its Python handler runs before this returns
+{setup}
+service.main()
+"""
+
+
+class StopSignalTests(unittest.TestCase):
+    """Wherever the stop signal arrives, the service still stops in order."""
+
+    def start(self, setup):
+        """The process and its ready line."""
+        package = Path(sys.modules["datahorizon.service"].__file__).resolve().parents[1]
+        process = subprocess.Popen([sys.executable, "-I", "-B", "-c", SIGNALLED_SERVICE.format(setup=setup), str(package)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        def end():
+            if process.poll() is None: process.kill()
+            process.communicate()
+        self.addCleanup(end)
+        return process, process.stdout.readline()
+
+    def finish(self, process):
+        """The exit code and the error output of a service that stops by itself within a few seconds."""
+        try: _, errors = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired: self.fail("the service did not stop")
+        self.assertEqual(owned_directories(process.pid), [])
+        return process.returncode, errors
+
+    def test_a_signal_whose_exception_python_discards_still_stops_the_service(self):
+        # Python only reports what a __del__ raises, so serve_forever never sees the handler's KeyboardInterrupt.
+        process, ready = self.start("""
+class Discards:
+    def __del__(self): stop()
+accept = service.Service.process_request
+def process_request(self, request, address):
+    Discards()
+    accept(self, request, address)
+service.Service.process_request = process_request
+""")
+        port = urlsplit(json.loads(ready)["url"]).port
+        self.assertEqual(len(owned_directories(process.pid)), 1)
+        # The connection alone runs process_request. A service that is stopping need not answer a request.
+        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        code, errors = self.finish(process)
+        self.assertIn("KeyboardInterrupt", errors)  # it was discarded there, as this test intends
+        self.assertIn("__del__", errors)
+        self.assertEqual(code, 0)
+
+    def test_a_signal_right_after_the_ready_line_stops_in_order(self):
+        process, ready = self.start("""
+write = sys.stdout
+class Ready:
+    def write(self, text): return write.write(text)
+    def flush(self):
+        write.flush()
+        stop()
+sys.stdout = Ready()
+""")
+        self.assertIn("url", json.loads(ready))
+        self.assertEqual(self.finish(process), (0, ""))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no signal mask to hold two signals back")
+    def test_two_different_signals_at_once_stop_in_order_without_a_message(self):
+        process, ready = self.start("""
+write = sys.stdout
+both = {signal.SIGINT, signal.SIGTERM}
+class Ready:
+    def write(self, text): return write.write(text)
+    def flush(self):
+        write.flush()
+        signal.pthread_sigmask(signal.SIG_BLOCK, both)
+        for number in both: signal.raise_signal(number)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, both)
+sys.stdout = Ready()
+""")
+        self.assertIn("url", json.loads(ready))
+        self.assertEqual(self.finish(process), (0, ""))
+
+    @unittest.skipIf(os.name == "nt", "Windows terminates the process without a signal")
+    def test_signals_until_the_process_has_exited_do_not_change_its_exit_code(self):
+        process, ready = self.start("")
+        self.assertIn("url", json.loads(ready))
+        deadline = time.monotonic()+5
+        while process.poll() is None and time.monotonic() < deadline:
+            process.send_signal(signal.SIGTERM)
+            time.sleep(.0005)
+        self.assertEqual(self.finish(process)[0], 0)
+
+    def test_a_first_signal_during_the_shutdown_after_an_error_does_not_interrupt_it(self):
+        process, _ = self.start("""
+def fails(self): raise OSError("the listening socket failed")
+service.Service.serve_forever = fails
+close = service.Staging.close
+def closing(self):
+    stop()
+    close(self)
+service.Staging.close = closing
+""")
+        code, errors = self.finish(process)
+        self.assertEqual(code, 1)
+        self.assertIn("the listening socket failed", errors)
+        self.assertNotIn("KeyboardInterrupt", errors)
 
 
 if __name__ == "__main__":

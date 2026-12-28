@@ -996,17 +996,19 @@ items; all were fixed in one pass.
   stages, exports and snapshots (up to 2 GiB) stayed in the temporary directory.
   SIGTERM, SIGINT and, on Windows, SIGBREAK now end `serve_forever` like Ctrl+C,
   so the orderly shutdown runs (jobs cancelled and closed, staging removed,
-  workbooks closed) and the process exits 0 within `LocalService.close`'s 3-s and
-  the desktop's 1.5-s wait. A staging directory holds an owner marker
-  (`.datahorizon-staging`: magic, pid, creation time); at startup the service
-  removes only marked directories named `datahorizon-<pid>-*` in the system
-  temporary directory, owned by its user, whose pid is no longer running. A live
-  pid, even if reused by another program, keeps its directory; unmarked
-  directories and caller-supplied roots are never touched; `Staging.new` after
-  `close()` is `SERVICE_STOPPING` (503). On Windows `Popen.terminate` and
-  `QProcess::kill` end the process without a signal, so there the next
-  service's sweep removes the directory. Cost if wrong: a directory whose pid was
-  reused waits until that process exits.
+  workbooks closed) and the process exits 0 within `LocalService.close`'s 3-s
+  and the desktop's 1.5-s wait. The handler also records the request, so a
+  signal whose exception Python discards (raised inside a `__del__`, for
+  example) still stops the service at its next poll, within half a second. A
+  staging directory holds an owner marker (`.datahorizon-staging`: magic, pid,
+  creation time); at startup the service removes only marked directories named
+  `datahorizon-<pid>-*` in the system temporary directory, owned by its user,
+  whose pid is no longer running. A live pid, even if reused by another program,
+  keeps its directory; unmarked directories and caller-supplied roots are never
+  touched; `Staging.new` after `close()` is `SERVICE_STOPPING` (503). On Windows
+  `Popen.terminate` and `QProcess::kill` end the process without a signal, so
+  there the next service's sweep removes the directory. Cost if wrong: a
+  directory whose pid was reused waits until that process exits.
 - **Leftover directories on the reference Mac.** Before this fix the review
   found thousands of `datahorizon-<pid>-*` directories in the temporary
   directory; 7,737 were present (127 not empty) when this pass started, and

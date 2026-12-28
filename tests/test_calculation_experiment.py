@@ -321,13 +321,18 @@ class EvaluationTests(Case):
         self.engine_agrees(db, ids, results)
 
     def test_benchmark_runs_where_the_resource_module_is_missing(self):
-        import json, os, subprocess, sys
-        stub = Path(self.temp.name) / "stub"; stub.mkdir()
-        (stub / "resource.py").write_text("raise ImportError('No module named resource')\n")  # as on Windows
+        import json, subprocess, sys
+        # As on Windows. Some builds of Python contain the module, so a file of that name would not hide it. The benchmark
+        # starts itself again, so those programs go through this file too.
+        hide = Path(self.temp.name) / "hide.py"
+        hide.write_text("import runpy, subprocess, sys\nsys.modules['resource'] = None\nrun = subprocess.check_output\n"
+                        "def check_output(command, **options):\n"
+                        "    if command[0] == sys.executable:\n        command = [command[0], __file__, *command[1:]]\n"
+                        "    return run(command, **options)\n"
+                        "subprocess.check_output = check_output\ndel sys.argv[0]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
         report = Path(self.temp.name) / "report.json"
-        subprocess.run([sys.executable, str(Path(__file__).with_name("calculation_benchmark.py")), "--rows", "100",
-                        "--runs", "1", "--output", str(report)], check=True, capture_output=True, timeout=300,
-                       env={**os.environ, "PYTHONPATH": str(stub)})
+        subprocess.run([sys.executable, str(hide), str(Path(__file__).with_name("calculation_benchmark.py")), "--rows", "100",
+                        "--runs", "1", "--output", str(report)], check=True, capture_output=True, timeout=300)
         loaded = json.loads(report.read_text())
         self.assertIsNone(loaded["measurements"]["precedents_rss"]["median"])
         self.assertIsNone(loaded["measurements"]["peak_rss"]["median"])

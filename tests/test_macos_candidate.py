@@ -4,7 +4,9 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,6 +46,51 @@ class CandidateTests(unittest.TestCase):
         order = candidate.signing_order(app, [main, framework / 'Versions/A/QtCore', *loose])
         self.assertEqual(set(order[:3]), set(loose))
         self.assertEqual(order[3:], [framework, app])
+
+    def app_with_sqlite(self, root):
+        app = root / 'DataHorizon.app'
+        folder = app / 'Contents/Resources/runtime/lib/datahorizon-sqlite'
+        folder.mkdir(parents=True)
+        (app / 'Contents/MacOS').mkdir()
+        source = root / 'code.c'
+        source.write_text('int main(void){return 0;}\n')
+        subprocess.run(['clang', source, '-o', app / 'Contents/MacOS/DataHorizon'], check=True)
+        subprocess.run(['clang', '-bundle', source, '-o', folder / '_sqlite3.so'], check=True)
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'DataHorizon', 'CFBundleIdentifier': 'example.test'}))
+        candidate.record(folder, '3.55.0')
+        return app, folder
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'codesign is a macOS tool')
+    def test_signing_covers_the_sqlite_module_and_updates_its_checksum(self):
+        def sign(path, identity):
+            candidate._codesign(path, identity, '--force', '--sign', '-')  # Ad hoc: no identity of this Mac.
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(candidate, 'sign_path', side_effect=sign) as signed:
+            app, folder = self.app_with_sqlite(Path(temp))
+            module = folder / '_sqlite3.so'
+            before = candidate.recorded(folder)
+            binaries = [p for p in app.rglob('*') if p.is_file() and candidate.macho(p)]
+            candidate.sign_app(app, binaries, '-')
+            self.assertIn(mock.call(module, '-'), signed.mock_calls)
+            after = candidate.recorded(folder)
+            self.assertEqual(after['sqlite_version'], '3.55.0')
+            self.assertNotEqual(after['sha256'], before['sha256'])
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+            # The seal of the app covers the module and its manifest.
+            for path in (module, folder / 'manifest.json'):
+                content = path.read_bytes()
+                path.write_bytes(content + b' ')
+                self.assertNotEqual(subprocess.run(['codesign', '--verify', '--strict', app], capture_output=True).returncode, 0)
+                path.write_bytes(content)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'codesign is a macOS tool')
+    def test_a_changed_sqlite_module_is_never_signed(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(candidate, 'sign_path') as signed:
+            app, folder = self.app_with_sqlite(Path(temp))
+            with (folder / '_sqlite3.so').open('ab') as stream:
+                stream.write(b'changed')
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                candidate.sign_app(app, [folder / '_sqlite3.so'], '-')
+            self.assertFalse(signed.called)
 
     def test_every_revision_must_match(self):
         candidate.check_revision('a', 'a', 'a')

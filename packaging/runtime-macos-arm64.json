@@ -1,6 +1,7 @@
 {
   "platform": "macos-arm64",
   "python_version": "3.13.18",
+  "sqlite_version": "3.55.0",
   "release": "20261026",
   "distribution": "Astral python-build-standalone install_only (GIL enabled)",
   "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.13.18%2B20261026-aarch64-apple-darwin-install_only.tar.gz",

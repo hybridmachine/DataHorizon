@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 
+from build_sqlite import FOLDER, record, recorded
 from macos_installer import audit, command, macho, sha256, verify_materials
 
 IMAGE = 'DataHorizon-arm64-candidate.dmg'
@@ -70,6 +71,16 @@ def sign_path(path, identity, runtime=True):
     check_signature(path, identity, runtime)
 
 
+def sign_app(app, binaries, identity):
+    """Sign every binary and then the app. A signature changes the SQLite module, so its manifest gets the new checksum."""
+    module = app / 'Contents/Resources/runtime' / FOLDER
+    version = recorded(module)['sqlite_version']  # Refuses a module that changed after its checksum was written.
+    for path in signing_order(app, binaries):
+        if path == app:
+            record(module, version)
+        sign_path(path, identity)
+
+
 def _head(source):
     if command('git', '-C', source, 'status', '--porcelain').strip():
         raise ValueError('Commit all source changes before signing or verifying a candidate')
@@ -103,8 +114,7 @@ def sign(source, prefix, artifacts, output):
     if verify_materials(app, source) != manifest['materials'] or audit(app) != manifest['audit']:
         raise ValueError('The installed app differs from the tested development image')
     binaries = [p for p in app.rglob('*') if p.is_file() and not p.is_symlink() and macho(p)]
-    for path in signing_order(app, binaries):
-        sign_path(path, identity)
+    sign_app(app, binaries, identity)
     for binary in binaries:
         check_signature(binary, identity)
     report = {'source_commit': revision, 'audit': audit(app), 'timestamped_runtime_signatures': len(binaries),
