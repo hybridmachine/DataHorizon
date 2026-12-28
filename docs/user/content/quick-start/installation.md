@@ -186,13 +186,14 @@ On Windows and Linux, and on macOS unless you stage a runtime, the installed app
 
 On macOS 15+ with Apple Silicon you can build an app that carries its own Python:
 
-1. Stage the pinned, checksum-verified CPython runtime with `tools/stage_runtime.py`.
+1. Stage the pinned, checksum-verified CPython runtime with `tools/stage_runtime.py`. It also builds the pinned SQLite 3.55.0 for that runtime, which needs the Xcode command line tools and two source archives. Their addresses and checksums are in `packaging/sqlite/macos-arm64.json`.
 2. Pass its location to CMake with `-DDATAHORIZON_RUNTIME_ROOT=<runtime-dir>`, then build and install.
 3. Optionally package the installed app as a development disk image with `tools/macos_installer.py`.
 
 <!-- doc-test: skip reason="macOS packaging; needs Qt and a trusted runtime archive" -->
 ```sh
-python3 tools/stage_runtime.py --archive /trusted/download.tar.gz --destination /new/runtime
+python3 tools/stage_runtime.py --archive /trusted/download.tar.gz --destination /new/runtime \
+  --sqlite /trusted/sqlite-amalgamation-3550000.zip --cpython /trusted/Python-3.13.18.tar.xz
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos" -DDATAHORIZON_RUNTIME_ROOT=/new/runtime -DCMAKE_INSTALL_PREFIX=/new/package
 cmake --build build --parallel
 cmake --install build

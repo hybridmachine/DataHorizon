@@ -13,6 +13,10 @@ def main():
 
     # Only the installed/source service root joins the interpreter's trusted paths.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        import datahorizon  # noqa: F401
+    except RuntimeError as error:  # The SQLite of the app is damaged. The message says what to do.
+        raise SystemExit(str(error)) from None
     from datahorizon.service import main as serve
 
     serve()
