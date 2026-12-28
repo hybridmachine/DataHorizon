@@ -106,19 +106,24 @@ class ViewClientTests(unittest.TestCase):
         self.assertEqual(self.cli("charts", "suggest", "--view", "ByRegion", "--table", "x", code=1)["code"], "CLIENT_ERROR")
 
     def test_the_time_for_a_query_starts_after_the_copy_of_the_workbook(self):
-        started = time.monotonic()
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
 
         def query(job_id, action=None):
-            copying = time.monotonic() < started + .5
-            return dict(job_id=job_id, status="running", phase=sdk.COPYING if copying else "Executing read-only SQL")
+            return dict(job_id=job_id, status="running", phase=sdk.COPYING if now < .5 else "Executing read-only SQL")
         book = mock.Mock(query=query)
-        with mock.patch.object(sdk, "QUERY_SECONDS", .2):
-            for timeout, least, most in ((None, .6, 5), (.1, .1, .5)):
-                started = time.monotonic()
+        # Its own clock: on a busy computer real waits last longer than asked.
+        clock = mock.Mock(sleep=sleep, monotonic=lambda: now)
+        with mock.patch.object(sdk, "time", clock), mock.patch.object(sdk, "QUERY_SECONDS", .2):
+            for timeout, least, most in ((None, .6, .8), (.1, .1, .2)):
+                now = 0
                 with self.assertRaises(TimeoutError), sdk.WorkbookClient._finished(book, query("a"), timeout, "Nothing came"):
                     pass
-                self.assertGreater(time.monotonic() - started, least)
-                self.assertLess(time.monotonic() - started, most)
+                self.assertGreaterEqual(now, least)
+                self.assertLess(now, most)
 
     def test_the_steps_of_the_wizard(self):
         with LocalService() as client, client.open(self.path, create=True) as book:

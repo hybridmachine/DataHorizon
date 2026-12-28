@@ -481,6 +481,11 @@ def stored_item(raw):
     return typed({"source": raw[0], "kind": raw[1], "style": {}})
 
 
+def stored_style(text):
+    """The style of a stored cell as an object of its own. Most cells have none, and need no JSON parser."""
+    return {} if text == "{}" else json.loads(text)
+
+
 def typed(item):
     if item is None:
         return None
@@ -488,7 +493,8 @@ def typed(item):
     require(isinstance(source, str) and len(source.encode()) <= 65_536,
             "INVALID_INPUT", "Cell source must be text no larger than 64 KiB")
     require(kind in ("auto", "text", "number", "boolean", "null", "formula", "unmaintained", "error", *TEMPORAL_KINDS), "INVALID_INPUT", "Unknown input kind")
-    validate_style(style)
+    if style or type(style) is not dict:
+        validate_style(style)
     value = source
     if kind in TEMPORAL_KINDS:
         try:
@@ -648,6 +654,54 @@ def display(value, style):
     return display_with_style(value, style)[0]
 
 
+class ReadSize:
+    """The JSON size of a read response, whose `cells` grow inside the with block; READ_LIMIT above 4 MiB. Cells that
+    join or replace others after it change `bytes` themselves.
+
+    Encoding every cell by itself costs more than reading it, so the cells are encoded in blocks. A block is closed
+    before its text can take much memory, and also when the read fails: had its cells been counted one by one, the
+    limit would have been reported before that failure."""
+
+    LIMIT = 4 * 1024 * 1024
+    BLOCK = 128 * 1024  # characters; JSON takes up to 12 bytes for one
+    CELL = 256  # stands for a cell's keys, numbers and style
+
+    def __init__(self, response):
+        self.cells = response["cells"]
+        self.bytes = len(encoded(response))  # encoded() writes ASCII
+        self.counted = self.waiting = 0
+        self.check()
+
+    def check(self):
+        require(self.bytes <= self.LIMIT, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+
+    def add(self, cell, attached):
+        self.cells.append(cell)
+        self.waiting += self.CELL + len(cell["source"]) + len(cell["display"])
+        if isinstance(cell["value"], str):  # a number format can hide it from the display
+            self.waiting += len(cell["value"])
+        if "error" in cell:  # the message can repeat another cell's text
+            self.waiting += len(cell["error"])
+        # Links, comments and text runs can be long as well, and few cells have them.
+        if attached or self.waiting >= self.BLOCK:
+            self.count()
+
+    def count(self):
+        block = self.cells[self.counted:]
+        if block:
+            # The response already holds the list's brackets; a comma joins the block to the cells before it.
+            self.bytes += len(encoded(block)) - 2 + bool(self.counted)
+            self.counted, self.waiting = len(self.cells), 0
+            self.check()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind is None or issubclass(kind, Exception):
+            self.count()
+
+
 def _apply_display(entry, value, eff_style, has_default):
     """Populate display, value, value_kind, and effective_style (including section text_color)."""
     text, section_color = display_with_style(value, eff_style)
@@ -761,7 +815,7 @@ class WorkbookStream:
             yield cur_coord, cur_map
 
     def _build_cell(self, row, col, source, kind, style):
-        item = typed({"source": source, "kind": kind, "style": json.loads(style)})
+        item = typed({"source": source, "kind": kind, "style": stored_style(style)})
         cell = {"row": row, "col": col, "source": source, "kind": item["kind"], "style": item["style"]}
         if item["kind"] == "formula":
             # Most formulas name no sheet; the rest are renamed exactly as read_workbook renames them.
@@ -853,7 +907,7 @@ class CellReader:
         if data is None:
             return None
         try:
-            return {"source": data[0], "kind": data[1], "style": json.loads(data[2])}
+            return {"source": data[0], "kind": data[1], "style": stored_style(data[2])}
         except (ValueError, TypeError) as error:
             raise EngineError("INVALID_INPUT", "Invalid externally stored cell metadata") from error
 
@@ -2644,41 +2698,38 @@ class Workbook(CellReader):
                             response["sheet_styles"] = vp_styles
                     from . import attachments
                     att_map = attachments.cell_attachments_in(self.db, sid, rows, c1, c2, read_deadline)
-                    response_bytes = len(encoded(response).encode())
-                    require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
-                    for row, col, source, kind, style in self.range_cells(sid, rows, c1, c2, read_deadline):
-                        require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
-                        item = typed({"source": source, "kind": kind, "style": json.loads(style)})
-                        eff_style, has_default = style_idx.effective(row, col, item["style"])
-                        result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
-                        if include_merges and (row, col) in fixed_members:
-                            # Clipboard data can transfer values and styles without flattening the formula.
-                            result.update(source="", source_omitted=True, fixed_array_member=True)
-                        if has_default:
-                            result["effective_style"] = eff_style
-                        try:
-                            if item["kind"] == "error":
-                                result.update(value=None, display=item["source"], error=item["source"], calculation="current")
-                            else:
-                                value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
-                                _apply_display(result, value, eff_style, has_default)
-                        except FormulaError as error:
-                            result.update(value=None, display=error.code, error=str(error), calculation="error")
-                        full_text_len = len(item["value"]) if item["kind"] == "text" else 0
-                        if preview:
-                            if len(result["source"]) > 128:
-                                result.update(source=source[:128], source_omitted=True)
-                            if isinstance(result["value"], str):
-                                result.update(value=None, value_omitted=True)
-                            for field in ("display", "error"):
-                                if field in result and len(result[field]) > 128:
-                                    result[field] = result[field][:128] + "…"
-                        cell_atts = att_map.pop((row, col), None)
-                        if cell_atts:
-                            attachments.attach_to_cell(result, cell_atts, preview=preview, full_text_len=full_text_len)
-                        response_bytes += len(encoded(result).encode()) + int(bool(cells))
-                        require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
-                        cells.append(result)
+                    with ReadSize(response) as size:
+                        for row, col, source, kind, style in self.range_cells(sid, rows, c1, c2, read_deadline):
+                            require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
+                            item = typed({"source": source, "kind": kind, "style": stored_style(style)})
+                            eff_style, has_default = style_idx.effective(row, col, item["style"])
+                            result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                            if include_merges and (row, col) in fixed_members:
+                                # Clipboard data can transfer values and styles without flattening the formula.
+                                result.update(source="", source_omitted=True, fixed_array_member=True)
+                            if has_default:
+                                result["effective_style"] = eff_style
+                            try:
+                                if item["kind"] == "error":
+                                    result.update(value=None, display=item["source"], error=item["source"], calculation="current")
+                                else:
+                                    value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
+                                    _apply_display(result, value, eff_style, has_default)
+                            except FormulaError as error:
+                                result.update(value=None, display=error.code, error=str(error), calculation="error")
+                            full_text_len = len(item["value"]) if item["kind"] == "text" else 0
+                            if preview:
+                                if len(result["source"]) > 128:
+                                    result.update(source=source[:128], source_omitted=True)
+                                if isinstance(result["value"], str):
+                                    result.update(value=None, value_omitted=True)
+                                for field in ("display", "error"):
+                                    if field in result and len(result[field]) > 128:
+                                        result[field] = result[field][:128] + "…"
+                            cell_atts = att_map.pop((row, col), None)
+                            if cell_atts:
+                                attachments.attach_to_cell(result, cell_atts, preview=preview, full_text_len=full_text_len)
+                            size.add(result, bool(cell_atts))
                     spilled_map = calc.spilled_cells
                     needs_sort = False
                     if spilled_map:
@@ -2730,15 +2781,15 @@ class Workbook(CellReader):
                                         sp_entry[att_k] = cells[existing_idx][att_k]
                                 old_size = len(encoded(cells[existing_idx]).encode())
                                 new_size = len(encoded(sp_entry).encode())
-                                response_bytes += new_size - old_size
-                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                size.bytes += new_size - old_size
+                                size.check()
                                 cells[existing_idx] = sp_entry
                             else:
                                 sp_atts = att_map.pop((sp_row, sp_col), None)
                                 if sp_atts:
                                     attachments.attach_to_cell(sp_entry, sp_atts, preview=preview, full_text_len=0)
-                                response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
-                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                size.bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
+                                size.check()
                                 cells.append(sp_entry)
                                 needs_sort = True
                     if att_map:
@@ -2759,8 +2810,8 @@ class Workbook(CellReader):
                             if has_default:
                                 blank_entry["effective_style"] = eff_style
                             if attachments.attach_to_cell(blank_entry, cell_atts, preview=preview, full_text_len=0):
-                                response_bytes += len(encoded(blank_entry).encode()) + int(bool(cells))
-                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                size.bytes += len(encoded(blank_entry).encode()) + int(bool(cells))
+                                size.check()
                                 cells.append(blank_entry)
                                 needs_sort = True
                     if needs_sort:
@@ -2852,77 +2903,74 @@ class Workbook(CellReader):
                             response["sheet_styles"] = vp_styles
                     from . import attachments
                     att_map = attachments.cell_attachments_in(self.db, sheet, rows, c1, c2, deadline)
-                    response_bytes = len(encoded(response).encode())
-                    require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     worker_idle_now = (
                         self.worker is not None
                         and not self.distrusted
                         and (effective_cancel is None or not effective_cancel.is_set())
                         and self.worker.is_idle_for((self.state(), self.version))
                     )
-                    for row, col, source, kind, style in self.range_cells(sheet,rows,c1,c2,deadline):
-                        require(time.monotonic()<=deadline,"TIMEOUT","Read exceeded its time budget")
-                        item = typed({"source": source, "kind": kind, "style": json.loads(style)})
-                        eff_style, has_default = style_idx.effective(row, col, item["style"])
-                        result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
-                        if include_merges and (row, col) in fixed_members:
-                            # Clipboard data can transfer values and styles without flattening the formula.
-                            result.update(source="", source_omitted=True, fixed_array_member=True)
-                        if has_default:
-                            result["effective_style"] = eff_style
-                        try:
-                            if item['kind'] == 'formula' and (is_cached or self.worker is not None):
-                                key = (sheet, row, col)
-                                if self.store is not None and not self.distrusted and key not in self.unserved:
-                                    found, value = self.store.result(key)
-                                    if not found:
-                                        found, value = self.session.result(key)
+                    with ReadSize(response) as size:
+                        for row, col, source, kind, style in self.range_cells(sheet,rows,c1,c2,deadline):
+                            require(time.monotonic()<=deadline,"TIMEOUT","Read exceeded its time budget")
+                            item = typed({"source": source, "kind": kind, "style": stored_style(style)})
+                            eff_style, has_default = style_idx.effective(row, col, item["style"])
+                            result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                            if include_merges and (row, col) in fixed_members:
+                                # Clipboard data can transfer values and styles without flattening the formula.
+                                result.update(source="", source_omitted=True, fixed_array_member=True)
+                            if has_default:
+                                result["effective_style"] = eff_style
+                            try:
+                                if item['kind'] == 'formula' and (is_cached or self.worker is not None):
+                                    key = (sheet, row, col)
+                                    if self.store is not None and not self.distrusted and key not in self.unserved:
+                                        found, value = self.store.result(key)
+                                        if not found:
+                                            found, value = self.session.result(key)
+                                    else:
+                                        found, value = False, None
+                                    if found:
+                                        if isinstance(value, FormulaError):
+                                            raise value
+                                        _apply_display(result, value, eff_style, has_default)
+                                    elif is_cached or time.monotonic() >= wait_deadline or not worker_idle_now:
+                                        had_pending = True
+                                        result.update(value=None, display='…', calculation='pending')
+                                    else:
+                                        # Worker is idle for this exact (state, version) yet left this cell missing
+                                        # (e.g. direct-SQLite INVALID_INPUT or 8 MiB cumulative cache #LIMIT!).
+                                        if not used_calc:
+                                            calc.ensure_spills(sheet)
+                                            used_calc = True
+                                        value = calc.cell(sheet, row, col)
+                                        _apply_display(result, value, eff_style, has_default)
+                                elif item["kind"] == "error":
+                                    result.update(value=None, display=item["source"], error=item["source"], calculation="current")
                                 else:
-                                    found, value = False, None
-                                if found:
-                                    if isinstance(value, FormulaError):
-                                        raise value
+                                    if item["kind"] in EVALUATED and calc is None:
+                                        # Unmaintained inputs use the normal formula error path.
+                                        calc = self.calculator(seconds=0.25)
+                                    value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
                                     _apply_display(result, value, eff_style, has_default)
-                                elif is_cached or time.monotonic() >= wait_deadline or not worker_idle_now:
+                            except FormulaError as error:
+                                if not is_cached and self.worker is not None and getattr(error, "timeout", False):
                                     had_pending = True
                                     result.update(value=None, display='…', calculation='pending')
                                 else:
-                                    # Worker is idle for this exact (state, version) yet left this cell missing
-                                    # (e.g. direct-SQLite INVALID_INPUT or 8 MiB cumulative cache #LIMIT!).
-                                    if not used_calc:
-                                        calc.ensure_spills(sheet)
-                                        used_calc = True
-                                    value = calc.cell(sheet, row, col)
-                                    _apply_display(result, value, eff_style, has_default)
-                            elif item["kind"] == "error":
-                                result.update(value=None, display=item["source"], error=item["source"], calculation="current")
-                            else:
-                                if item["kind"] in EVALUATED and calc is None:
-                                    # Unmaintained inputs use the normal formula error path.
-                                    calc = self.calculator(seconds=0.25)
-                                value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
-                                _apply_display(result, value, eff_style, has_default)
-                        except FormulaError as error:
-                            if not is_cached and self.worker is not None and getattr(error, "timeout", False):
-                                had_pending = True
-                                result.update(value=None, display='…', calculation='pending')
-                            else:
-                                result.update(value=None, display=error.code, error=str(error), calculation="error")
-                        full_text_len = len(item["value"]) if item["kind"] == "text" else 0
-                        if preview:
-                            if len(result["source"]) > 128:
-                                result.update(source=source[:128], source_omitted=True)
-                            if isinstance(result["value"],str):
-                                result.update(value=None, value_omitted=True)
-                            for field in ("display","error"):
-                                if field in result and len(result[field])>128:
-                                    result[field]=result[field][:128]+"…"
-                        cell_atts = att_map.pop((row, col), None)
-                        if cell_atts:
-                            attachments.attach_to_cell(result, cell_atts, preview=preview, full_text_len=full_text_len)
-                        response_bytes += len(encoded(result).encode()) + int(bool(cells))
-                        require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
-                        cells.append(result)
+                                    result.update(value=None, display=error.code, error=str(error), calculation="error")
+                            full_text_len = len(item["value"]) if item["kind"] == "text" else 0
+                            if preview:
+                                if len(result["source"]) > 128:
+                                    result.update(source=source[:128], source_omitted=True)
+                                if isinstance(result["value"],str):
+                                    result.update(value=None, value_omitted=True)
+                                for field in ("display","error"):
+                                    if field in result and len(result[field])>128:
+                                        result[field]=result[field][:128]+"…"
+                            cell_atts = att_map.pop((row, col), None)
+                            if cell_atts:
+                                attachments.attach_to_cell(result, cell_atts, preview=preview, full_text_len=full_text_len)
+                            size.add(result, bool(cell_atts))
                     allowed_rows = set(rows) if "rows" in args else None
                     spilled_map = {}
                     if not self.distrusted and (is_cached or self.worker is not None):
@@ -2979,15 +3027,15 @@ class Workbook(CellReader):
                                         sp_entry[att_k] = cells[existing_idx][att_k]
                                 old_size = len(encoded(cells[existing_idx]).encode())
                                 new_size = len(encoded(sp_entry).encode())
-                                response_bytes += new_size - old_size
-                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                size.bytes += new_size - old_size
+                                size.check()
                                 cells[existing_idx] = sp_entry
                             else:
                                 sp_atts = att_map.pop((sp_row, sp_col), None)
                                 if sp_atts:
                                     attachments.attach_to_cell(sp_entry, sp_atts, preview=preview, full_text_len=0)
-                                response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
-                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                size.bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
+                                size.check()
                                 cells.append(sp_entry)
                                 needs_sort = True
                     if att_map:
@@ -3008,8 +3056,8 @@ class Workbook(CellReader):
                             if has_default:
                                 blank_entry["effective_style"] = eff_style
                             if attachments.attach_to_cell(blank_entry, cell_atts, preview=preview, full_text_len=0):
-                                response_bytes += len(encoded(blank_entry).encode()) + int(bool(cells))
-                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                size.bytes += len(encoded(blank_entry).encode()) + int(bool(cells))
+                                size.check()
                                 cells.append(blank_entry)
                                 needs_sort = True
                     if needs_sort:
