@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Worker failure cleanup and broker framing without bypassing required hooks."""
 from contextlib import closing, contextmanager
+import json
 import multiprocessing
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -10,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
-from datahorizon import hooks
+from datahorizon import hooks, macro_runtime
 from datahorizon.engine import EngineError, Workbook
 
 FIXTURES=Path(__file__).resolve().parent/'fixtures'
@@ -153,3 +155,47 @@ class WorkerLifecycleTests(unittest.TestCase):
                         self.assertEqual(book.mutate(request)['outcome'],'committed')
                         self.assertEqual(book.read('Sheet1',{'r2':1,'c2':1})['cells'][0]['value'],int(source))
                     self.assert_released(processes,pipes,previous)
+
+
+class SlowEndingTimer(threading.Timer):
+    """A watchdog that takes a moment to end, so a worker that does not wait for it returns while it is alive."""
+    created=[]
+
+    def __init__(self, interval, function):
+        super().__init__(interval,Mock())  # The real action would end the test process.
+        self.action=function
+        self.created.append(self)
+
+    def run(self):
+        super().run()
+        time.sleep(.2)
+
+
+class WorkerWatchdogTests(unittest.TestCase):
+    """Each worker function runs in this process, without the setup that changes a process."""
+    def assert_watchdog_ended(self, run):
+        pipe=Mock()
+        SlowEndingTimer.created.clear()
+        with patch.object(hooks,'prepare_worker'),patch.object(macro_runtime,'prepare_worker'),\
+             patch.object(threading,'Timer',SlowEndingTimer),patch.dict(sys.modules):
+            run(pipe)
+            watchdog,=[timer for timer in SlowEndingTimer.created if timer.action is hooks.worker_expired]
+            self.assertFalse(watchdog.is_alive(),'the watchdog thread outlived the worker function')
+        self.assertEqual((watchdog.interval,watchdog.action,watchdog.daemon),(2.5,hooks.worker_expired,True))
+        watchdog.function.assert_not_called()
+        self.assertEqual(json.loads(pipe.send_bytes.call_args.args[0])['method'],'done')
+        pipe.close.assert_called_once_with()
+
+    def test_handler_worker_waits_for_its_watchdog(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'handler.py'
+            path.write_text('def on_change(context, changes):\n    pass\n',encoding='utf-8')
+            self.assert_watchdog_ended(lambda pipe: hooks._worker(pipe,str(path),[],'watchdog'))
+
+    def test_macro_worker_waits_for_its_watchdog(self):
+        source='def code(ctx):\n    return 1\n'
+        self.assert_watchdog_ended(lambda pipe: macro_runtime._worker(pipe,source,'example','code',{},'watchdog'))
+
+    def test_binding_worker_waits_for_its_watchdog(self):
+        calls=[dict(module_name='example',source='def code(ctx, changes):\n    pass\n',function='code',changes=[],required=True)]
+        self.assert_watchdog_ended(lambda pipe: macro_runtime._binding_worker(pipe,calls,'watchdog'))

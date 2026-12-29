@@ -88,6 +88,16 @@ def worker_expired():
     os._exit(124)
 
 
+def stop_watchdog(watchdog):
+    """Cancel a worker's watchdog and wait for its thread to end.
+
+    cancel() alone wakes the thread while the interpreter may already be shutting down. Crash reports with CPython
+    3.13 are consistent with that wake-up ending the worker with SIGSEGV.
+    """
+    watchdog.cancel()
+    watchdog.join()
+
+
 class BrokerContext:
     def __init__(self,pipe,operation):
         self.pipe,self.operation_id=pipe,operation
@@ -178,8 +188,8 @@ def _worker(pipe, path, changes, operation, event='on_change'):
             except (OSError,ValueError,HookFailure):
                 pass  # Parent timeout/closed channel still fails the operation.
         finally:
-            watchdog.cancel()
-            pipe.close()
+            try:stop_watchdog(watchdog)
+            finally:pipe.close()
 
 
 def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
