@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 import types
-from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,stop_worker,worker_expired
+from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,stop_watchdog,stop_worker,worker_expired
 
 
 class _WorkbookModuleLoader(importlib.abc.Loader):
@@ -99,7 +99,8 @@ def _worker(pipe,source,module_name,name,arguments,operation,workbook_modules=No
                 except (ValueError,TypeError,OverflowError,HookFailure):
                     _send(pipe,dict(method='failed',code='MACRO_RESULT',error='Macro result is not bounded finite JSON'))
     finally:
-        watchdog.cancel();pipe.close()
+        try:stop_watchdog(watchdog)
+        finally:pipe.close()
 
 
 def _reap(process,finished):
@@ -210,7 +211,8 @@ def _binding_worker(pipe,calls,operation,workbook_modules=None):
                     return
             _send(pipe,dict(method='done'))
     finally:
-        watchdog.cancel();pipe.close()
+        try:stop_watchdog(watchdog)
+        finally:pipe.close()
 
 
 def invoke_bindings(calls,operation,dispatch,deadline,*,workbook_modules=None):
