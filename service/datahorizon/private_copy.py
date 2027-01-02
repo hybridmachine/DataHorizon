@@ -4,6 +4,7 @@
 SQLite holds the workbook for one step at a time, so whoever edits it waits for a few milliseconds at most. What was copied counts
 only when nobody wrote anything from before the first look at the workbook until after the last step."""
 import math
+from pathlib import Path
 import sqlite3
 import time
 from .engine import EngineError
@@ -18,6 +19,13 @@ COPY_PAGES=256  # SQLite holds the workbook for one step of this many pages, a f
 def copy_limit(size):
     """Return how many seconds the copy of a workbook with this many bytes may take."""
     return COPY_SECONDS+size/COPY_RATE
+
+
+def stored_bytes(path):
+    """Return the size of a workbook, with the pages that only the -wal file of another program's connection holds."""
+    size=path.stat().st_size
+    try:return size+Path(str(path)+'-wal').stat().st_size
+    except FileNotFoundError:return size
 
 
 class Moved(Exception):

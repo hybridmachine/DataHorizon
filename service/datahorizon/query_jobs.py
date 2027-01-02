@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 from .engine import EngineError,encoded,require,integer,boolean,sql_deadline
-from .private_copy import COPY_PAGES,COPY_RATE,COPY_SECONDS,Clock,Moved,copy_limit,copy_pages,copy_timeout,left_by_a_dead_writer,written
+from .private_copy import COPY_PAGES,COPY_RATE,COPY_SECONDS,Clock,Moved,copy_limit,copy_pages,copy_timeout,left_by_a_dead_writer,stored_bytes,written
 from .relational import tables
 from .query_sql import bindings,authorize,configure,execute,scalar
 from .query_storage import create
@@ -227,7 +227,7 @@ class QueryJobs:
         cancel=entry['cancel'];bound=entry.get('deadline',math.inf);destination=Path(entry['directory'].name)/'snapshot.sqlite'
         waiting=Clock(live_sources.CALCULATION_SECONDS,bound);marks=None;tries=0
         with waiting:known=self.book.data_marks;used=live_sources.prepare_query(self.book,entry['sql'],cancel,entry['state'],waiting.deadline)
-        self._checkpoint(entry,bound);self.book.verify_file();size=self.book.path.stat().st_size
+        self._checkpoint(entry,bound);self.book.verify_file();size=stored_bytes(self.book.path)
         looks=Clock(look_limit(size),bound);copying=Clock(copy_limit(size),bound)
         def late(clock=looks):
             took=clock.took+time.monotonic()-clock.started
