@@ -2423,13 +2423,13 @@ class RequestHandler(BaseHTTPRequestHandler):
     do_PUT = run_request
 
 
-def _owner_stream(private=os.name == "nt"):
+def _owner_stream():
     # sys.stdin is None when the process started without descriptor 0. The
     # descriptor may since belong to another file, such as the service socket.
     if sys.stdin is None:
         raise OSError(errno.EBADF, "standard input is not open")
     fd = sys.stdin.fileno()
-    if not private:
+    if os.name != "nt":
         return open(fd, "rb", buffering=0, closefd=False)
     # On Windows a blocking read on the standard input pipe can block
     # child interpreter startup before multiprocessing reaches spawn_main.
@@ -2437,22 +2437,11 @@ def _owner_stream(private=os.name == "nt"):
     owner = open(os.dup(fd), "rb", buffering=0)
     try:
         with open(os.devnull, "rb") as empty:
-            os.dup2(empty.fileno(), fd, inheritable=os.name != "nt")
+            os.dup2(empty.fileno(), fd, inheritable=False)
     except BaseException:
         owner.close()
         raise
     return owner
-
-
-def stop_with_owner(server, stream):
-    """Ask the service to stop in order once its owner has gone.
-
-    The owner keeps the other end of this pipe and writes nothing. The system closes that end when the owner ends, also
-    when it is killed and cannot stop the service itself. service_actions then sees the request within half a second."""
-    try:
-        while stream.read(4096): pass
-    except (OSError, ValueError): pass
-    server.stop_requested = True
 
 
 def read_owner_channel(stream, store, limit=4096):
@@ -2525,23 +2514,19 @@ def main():
     parser.add_argument("--handler", type=Path, help="Explicitly activate a trusted service-side on_change Python file")
     parser.add_argument("--approve-code",action="append",default=[],help="Operator-approved workbook UUID:code SHA256 (repeatable; process-local)")
     parser.add_argument("--owner-channel",action="store_true",help="Accept code approval lines from standard input (the owning parent process only)")
-    parser.add_argument("--stop-with-owner",action="store_true",help="Stop when standard input ends, for a service that belongs to another program")
     args = parser.parse_args()
-    if args.owner_channel and args.stop_with_owner:
-        parser.error("--owner-channel and --stop-with-owner both need standard input")  # The end of the channel stops nothing.
     server = Service(args.port, handler=args.handler.resolve() if args.handler else None,approved_code=args.approve_code,owner_channel=args.owner_channel)
-    if args.owner_channel or args.stop_with_owner:
+    if args.owner_channel:
         # Set up before the handshake so no child inherits the approval pipe.
         # Without the channel the parent could never approve code: stop here.
         try:
-            owner = _owner_stream(private=True) if args.stop_with_owner else _owner_stream()
+            owner = _owner_stream()
         except OSError as error:
             server.server_close()
-            print(f"DataHorizon service: the owner {'pipe' if args.stop_with_owner else 'channel'} on standard input is unavailable ({error}).",
+            print(f"DataHorizon service: the owner channel on standard input is unavailable ({error}).",
                   file=sys.stderr, flush=True)
             sys.exit(2)
-        target, subject = (stop_with_owner, (server, owner)) if args.stop_with_owner else (read_owner_channel, (owner, server.approved_code))
-        threading.Thread(target=target, args=subject, daemon=True).start()
+        threading.Thread(target=read_owner_channel,args=(owner,server.approved_code),daemon=True).start()
     try:
         # Before the ready line: the parent may stop the service as soon as it has read it.
         stop_on_signals(server)

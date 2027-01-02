@@ -1484,10 +1484,7 @@ class WorkbookClient:
 
 
 class LocalService:
-    """Owns only the child service it started; external services are never stopped.
-
-    The service also stops when this process ends without closing it, for example when it is killed. With an owner channel
-    it does not: the end of that channel stops nothing."""
+    """Owns only the child service it started; external services are never stopped."""
 
     def __init__(self, handler=None, *, approved_code=(), owner_channel=False, isolate_interrupts=False):
         command = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve().with_name("launch.py"))]
@@ -1496,12 +1493,12 @@ class LocalService:
         if handler:
             command += ["--handler", str(handler)]
         self.owner_channel = bool(owner_channel)
-        command.append("--owner-channel" if self.owner_channel else "--stop-with-owner")
+        if self.owner_channel:command.append("--owner-channel")
         process_group = {}
         if isolate_interrupts:
             # The owning CLI handles terminal interrupts while its service remains available for cancellation.
             process_group = {"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session":True}
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE if self.owner_channel else subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                                         **process_group)
         self.diagnostics = deque(maxlen=40)
@@ -1537,7 +1534,6 @@ class LocalService:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
-        if not self.owner_channel:self.process.stdin.close()  # Not before the signal, which stops the service sooner.
         self.process.stdout.close()
         self._diagnostics_thread.join(timeout=1)
         self.process.stderr.close()

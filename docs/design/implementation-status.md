@@ -4,19 +4,6 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
-## January 2, 2027 a local service ends with its owner
-
-The CLI and `LocalService` start a service and stop it when they are done. When they were killed, on Linux and macOS, nobody stopped it: the service ran on with the workbook open.
-
-- **The owner holds a pipe.** They now start the service with `--stop-with-owner`. Its standard input is a pipe that carries nothing. The system closes it when the owner ends, for whatever reason, and the service then stops in order: it cancels its jobs, closes the workbooks and removes its temporary folder.
-- **Processes that the service starts do not get the pipe.** They have an empty standard input.
-- **A normal end is as fast as before.** The owner still sends its signal first.
-- **Unchanged:** a service that somebody starts directly ignores its input. With `--owner-channel`, which the desktop app uses, the end of the input still stops nothing, as its plan says.
-
-**Verification.** `test_service_owner` kills a program and the CLI, also in the middle of an edit that waits for a handler, and then checks the workbook. It passed on Linux, and with Python for Windows under Wine 9. macOS was not tried yet.
-
-**Limits.** A service of a desktop app that is killed still runs on. The pipe of that service is the approval channel, whose end was deliberately given no effect.
-
 ## January 2, 2027 letters that need AltGr on Windows
 
 Windows reports AltGr as `Ctrl+Alt`. Two things went wrong with that (#237):
