@@ -48,9 +48,11 @@ Since January 2, 2027 the full tests run overnight, and not for every change.
 - **For one platform**, start *Development build and contracts* on your branch with `tests: short`. That is the only
   check of the Windows package, see [Windows package](windows-distribution.md).
 - **A pull request** builds and installs the app on macOS and runs the short suites. It leaves out `desktop`, `python_workspace`,
-  `chart_authoring`, `views_desktop`, `view_wizard` and `service`, which take 66 of the 69 minutes, and the Python 3.11 job.
+  `chart_authoring`, `views_desktop`, `view_wizard` and `service`, which take 66 of the 69 minutes.
 - **Overnight**, *Development build and contracts* runs on `main` for all platforms, and what it finds is corrected. Start it
   by hand with `platforms: all`. Merging starts no tests.
+  The service tests run on machines of their own, with Python 3.13 and 3.11, at the same time as the desktop tests. On Windows they
+  are split into four parts. `ctest` on your computer still runs both.
 - **Before a release candidate**, its revision needs a complete run that passes.
 
 Hosted macOS CI uses `macos-15`; GitHub's `macos-14` image entered retirement
@@ -553,7 +555,7 @@ exposed as a Freeze command; M4 interactions and view persistence remain open.
 
 After measuring the grid, run `python3 tests/toolchain_report.py --build build --output build/toolchain-benchmark.json`.
 Use `--grid-report PATH` for a report stored outside build, or `--runtime-only`
-to record the minimum-runtime job without a Qt build. PR updates and main
+to record the Python 3.11 service job without a Qt build. PR updates and main
 pushes run CI; redundant branch-push runs are omitted and newer runs supersede
 older runs for the same ref.
 

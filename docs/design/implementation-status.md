@@ -4,6 +4,21 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 shorter full runs, and a valid API description
+
+**The full run on Windows took three hours**, because one machine ran everything in turn: 66 minutes of desktop tests, then 113 minutes of service tests. The service tests need no build. They now have jobs of their own, which run at the same time as the desktop tests. On Windows each Python version is split into four parts.
+Every one of the 3,844 service tests still runs once for Python 3.13 and once for 3.11. The machines are not shared, so the desktop tests do not become slower.
+
+**Some tests had never run in CI**, because the packages in `tests/requirements-openapi.txt` and `tests/requirements-fidelity.txt` were not installed. The Python 3.13 jobs install them now. Nine of these tests failed, because the document at `/openapi.json` was not valid OpenAPI 3.0:
+
+- `QueryExportRequest` and the `summarize` step had an empty list of required fields.
+- `ViewStepsAnswer` described `reads` as one object. It is a list.
+- Fields that can be null and hold another schema, such as `review` of a view preview, were described in a form that does not allow null.
+
+Only the description was wrong. Requests and answers did not change.
+
+**Verification.** All 3,844 service tests ran on Linux with these packages. One failed, because of the changed SQLite in that Python, and passed with another. The first run with the new jobs has to show the time that it saves.
+
 ## January 2, 2027 programs of a stopped Python worker
 
 Workbook code can start other programs. Two cases left them running after their worker was stopped (#216). Both are corrected for handlers, macros and rules.

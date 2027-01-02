@@ -95,7 +95,8 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure -E "^(desktop|python_workspace|chart_authoring|views_desktop|view_wizard|service)(_[0-9]+)?$"
       - name: Contract and desktop tests
         if: github.event_name != 'pull_request' && inputs.tests != 'short'
-        run: ctest --test-dir build -C Release --output-on-failure
+        # The job "service" runs the service suite.
+        run: ctest --test-dir build -C Release --output-on-failure -E "^service(_[0-9]+)?$"
       - name: Show the failed desktop tests
         if: failure()
         shell: bash
@@ -194,27 +195,37 @@ jobs:
             build/crash-reports/*.ips
           if-no-files-found: ignore
 
-  minimum-python:
+  # The service suite needs no build. On its own machines it runs at the same time as the desktop tests and does not slow them down.
+  # Python 3.13 is the one of the packages, and 3.11 the oldest that is supported.
+  service:
+    name: service (${{ matrix.run.os }}, Python ${{ matrix.python }}, part ${{ matrix.run.part }} of ${{ matrix.run.parts }})
     if: github.event_name == 'workflow_dispatch' && inputs.tests == 'full'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.platforms == 'all' && '["ubuntu-24.04","macos-15","windows-2022"]' || github.event_name == 'workflow_dispatch' && inputs.platforms == 'linux' && '["ubuntu-24.04"]' || github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows' && '["windows-2022"]' || '["macos-15"]') }}
-    runs-on: ${{ matrix.os }}
-    # Windows starts processes slowly, and much of this suite does.
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 180 || 40 }}
+        python: ['3.13', '3.11']
+        # Windows starts processes slowly, and much of this suite does.
+        run: ${{ fromJSON(inputs.platforms == 'all' && '[{"os":"ubuntu-24.04","part":1,"parts":1},{"os":"macos-15","part":1,"parts":1},{"os":"windows-2022","part":1,"parts":4},{"os":"windows-2022","part":2,"parts":4},{"os":"windows-2022","part":3,"parts":4},{"os":"windows-2022","part":4,"parts":4}]' || inputs.platforms == 'windows' && '[{"os":"windows-2022","part":1,"parts":4},{"os":"windows-2022","part":2,"parts":4},{"os":"windows-2022","part":3,"parts":4},{"os":"windows-2022","part":4,"parts":4}]' || inputs.platforms == 'linux' && '[{"os":"ubuntu-24.04","part":1,"parts":1}]' || '[{"os":"macos-15","part":1,"parts":1}]') }}
+    runs-on: ${{ matrix.run.os }}
+    timeout-minutes: ${{ startsWith(matrix.run.os, 'windows') && 90 || 40 }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
-      - name: Minimum Python contract suite
+          python-version: ${{ matrix.python }}
+      # Some tests need these packages and are skipped without them. Python 3.11 shows that nothing else does.
+      - name: Packages that check the API description and spreadsheet files
+        if: matrix.python == '3.13'
+        run: python -m pip install -r tests/requirements-openapi.txt -r tests/requirements-fidelity.txt
+      - name: Service tests
         env:
           PYTHONPATH: service
-        run: python -m unittest discover -s tests -v
+        run: python tests/run_service_part.py ${{ matrix.run.part }} ${{ matrix.run.parts }}
       - name: Record minimum runtime
+        if: matrix.python == '3.11' && matrix.run.part == 1
         run: python tests/toolchain_report.py --runtime-only --output runtime-baseline.json
       - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.11' && matrix.run.part == 1
         with:
           name: minimum-runtime-${{ runner.os }}
           path: runtime-baseline.json
