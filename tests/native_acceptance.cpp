@@ -38,6 +38,8 @@
 #include <QTimer>
 #include <QUuid>
 #include <QTest>
+#include <QKeyEvent>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -83,20 +85,63 @@ static bool acceptHistoryPrompt(QWidget *modal) {
 
 #ifdef Q_OS_WIN
 // Letters that need AltGr, with the real keyboard layouts of Windows and the key messages that it makes of them (#237).
+// Every key that Qt delivers, for the report of a failure.
+class KeyLog final : public QObject {
+public:
+    KeyLog() { qApp->installEventFilter(this); }
+    QStringList seen;
+protected:
+    bool eventFilter(QObject *watched,QEvent *event) override {
+        if(event->type()==QEvent::KeyPress || event->type()==QEvent::ShortcutOverride) {
+            const auto *key=static_cast<QKeyEvent *>(event);
+            seen.append(QString("%1 %2 key=%3 modifiers=%4 text=%5").arg(event->type()==QEvent::KeyPress?"press":"override",watched->metaObject()->className())
+                .arg(key->key(),0,16).arg(int(key->modifiers()),0,16).arg(key->text()));
+        }
+        return false;
+    }
+};
+
 static QJsonObject altGrScenario(const QString &directory) {
+    KeyLog log;const char *way="none";
+    const auto describe=[&] {
+        wchar_t name[KL_NAMELENGTH]{},title[200]{};GetKeyboardLayoutNameW(name);const HWND front=GetForegroundWindow();GetWindowTextW(front,title,199);
+        auto *focus=QApplication::focusWidget();
+        return QString("AltGr details: keys sent by %1, layout %2, foreground window %3 \"%4\", active window %5, focus %6, last keys: %7")
+            .arg(way,QString::fromWCharArray(name)).arg(quintptr(front),0,16).arg(QString::fromWCharArray(title),
+                 QApplication::activeWindow()?QApplication::activeWindow()->windowTitle():"none",focus?focus->metaObject()->className():"none",log.seen.mid(qMax(0,log.seen.size()-12)).join("; "));
+    };
+    const auto explain=qScopeGuard([&]{if(std::uncaught_exceptions())qCritical().noquote()<<describe();});
     const HKL original=GetKeyboardLayout(0);
     const auto restore=qScopeGuard([&]{ActivateKeyboardLayout(original,0);});
     const auto use=[](const wchar_t *name) {
         const HKL layout=LoadKeyboardLayoutW(name,KLF_ACTIVATE);
         require(layout && ActivateKeyboardLayout(layout,0),"Windows has no such keyboard layout");QTest::qWait(50);
     };
-    const auto send=[](const QList<std::pair<WORD,bool>> &keys) {
+    HWND target=nullptr;
+    // A session without a desktop of its own refuses SendInput. Then the keys are posted, with the state that they have on a keyboard.
+    // Windows still makes the characters from the layout.
+    const auto post=[&](const QList<std::pair<WORD,bool>> &keys) {
+        const auto set=[](BYTE *state,int key,bool down){state[key]=down?0x80:0;};
+        for(const auto &[key,down]:keys) {
+            BYTE state[256]{};require(GetKeyboardState(state),"Windows has no keyboard state");set(state,key,down);
+            if(key==VK_RMENU){set(state,VK_MENU,down);set(state,VK_LCONTROL,down);set(state,VK_CONTROL,down);}  // AltGr
+            if(key==VK_LCONTROL)set(state,VK_CONTROL,down);
+            if(key==VK_LSHIFT)set(state,VK_SHIFT,down);
+            require(SetKeyboardState(state),"Windows refused the keyboard state");
+            if(key==VK_RMENU || key==VK_LCONTROL || key==VK_LSHIFT)continue;
+            const LPARAM lparam=1|LPARAM(MapVirtualKeyW(key,MAPVK_VK_TO_VSC))<<16|((state[VK_MENU]&0x80)?LPARAM(1)<<29:0)|(down?0:LPARAM(3)<<30);
+            require(PostMessageW(target,down?WM_KEYDOWN:WM_KEYUP,key,lparam),"Windows refused a posted key");QTest::qWait(50);
+        }
+        QTest::qWait(150);
+    };
+    const auto send=[&](const QList<std::pair<WORD,bool>> &keys) {
+        if(target){post(keys);return;}
         QList<INPUT> inputs;
         for(const auto &[key,down]:keys) {
             INPUT input{};input.type=INPUT_KEYBOARD;input.ki.wVk=key;input.ki.wScan=WORD(MapVirtualKeyW(key,MAPVK_VK_TO_VSC));
             input.ki.dwFlags=(key==VK_RMENU?KEYEVENTF_EXTENDEDKEY:0)|(down?0:KEYEVENTF_KEYUP);inputs.append(input);
         }
-        require(SendInput(UINT(inputs.size()),inputs.data(),sizeof(INPUT))==UINT(inputs.size()),"Windows refused the key presses");QTest::qWait(150);
+        require(SendInput(UINT(inputs.size()),inputs.data(),sizeof(INPUT))==UINT(inputs.size()),"Windows refused the key presses");QTest::qWait(250);
     };
     const auto press=[&](WORD key){send({{key,true},{key,false}});};
     const auto altGr=[&](WORD key,bool shift=false) {
@@ -121,7 +166,15 @@ static QJsonObject altGrScenario(const QString &directory) {
     apply({{"action","chart_create"},{"name","One"},{"anchor",QJsonObject{{"row",8},{"col",3}}},{"offset",QJsonObject{{"x",0},{"y",0}}},
            {"size",QJsonObject{{"width",240},{"height",160}}},{"spec",QJsonObject{{"spec_version",1},{"type","column"},{"series",QJsonArray{QJsonObject{{"values",values}}}}}}},"AltGr: chart failed");
     waitFor([&]{return next->isEnabled();},"AltGr: the chart never appeared");
-    window.activateWindow();waitFor([&]{return GetForegroundWindow()==reinterpret_cast<HWND>(window.winId());},"AltGr: the window is not in the foreground");
+    const auto handle=reinterpret_cast<HWND>(window.winId());window.raise();window.activateWindow();
+    for(int wait=0;wait<100 && GetForegroundWindow()!=handle;++wait)QTest::qWait(50);
+    // One harmless key shows whether key presses arrive at all.
+    grid->setFocus();way="SendInput";const auto before=log.seen.size();
+    if(GetForegroundWindow()==handle) {
+        INPUT probe[2]{};for(auto &input:probe){input.type=INPUT_KEYBOARD;input.ki.wVk=VK_F13;}
+        probe[1].ki.dwFlags=KEYEVENTF_KEYUP;SendInput(2,probe,sizeof(INPUT));QTest::qWait(300);
+    }
+    if(log.seen.size()==before){qInfo().noquote()<<"AltGr: no key press arrives from SendInput."<<describe();way="PostMessage";target=handle;}
     const auto editor=[&]{auto *line=qobject_cast<QLineEdit *>(QApplication::focusWidget());return line && grid->isAncestorOf(line)?line:nullptr;};
     const auto focusCell=[&](int row) {
         waitFor([&]{model->data(model->index(row,0));return model->sourceReady(model->index(row,0));},"AltGr: the cell never loaded");
@@ -148,7 +201,7 @@ static QJsonObject altGrScenario(const QString &directory) {
     // The new key, with the layout of the first check.
     use(L"00000415");focusCell(row);send({{VK_LCONTROL,true},{'J',true},{'J',false},{VK_LCONTROL,false}});
     require(!layer->selectedChart().isEmpty(),"AltGr: Ctrl+J did not select the chart");
-    return {{"old_key_swallows_the_letter",oldKeySwallows},{"typed_in_the_grid_and_its_editor",typed},{"ctrl_j_selects_the_chart",true}};
+    return {{"keys_sent_by",way},{"old_key_swallows_the_letter",oldKeySwallows},{"typed_in_the_grid_and_its_editor",typed},{"ctrl_j_selects_the_chart",true}};
 }
 #endif
 
@@ -350,6 +403,8 @@ static QJsonObject pythonWorkspaceScenario(const QString &directory,const QStrin
 }
 
 int main(int argc,char **argv) {
+    // Without this, Qt on Windows sends its messages to a debugger, and a log of this program says nothing.
+    qputenv("QT_FORCE_STDERR_LOGGING","1");
     QApplication app(argc,argv);
     try {
         const bool onlyWorkspace=argc==3 && QByteArray(argv[2])=="pythonWorkspace";
