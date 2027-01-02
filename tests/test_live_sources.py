@@ -411,6 +411,7 @@ class SourceTests(SourceCase):
 
     def random_edits(self, seconds, seed):
         rnd, seen, truth, stop, broken = random.Random(seed), {}, {}, threading.Event(), []
+        self.book.db.execute("PRAGMA synchronous=OFF")  # The test counts what happens in a time. A slow disk must not decide that.
         mutate(self.book, action="sheet_add", name="Inputs")
         self.edit([["1", "2", "3"]], sheet="Inputs")
         self.edit([["", "A", "B", "C"], *([["", "1", "2", "3"]] * 6)])

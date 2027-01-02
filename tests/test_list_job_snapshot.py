@@ -255,6 +255,7 @@ class CopyTests(CopyCase):
 
     def test_a_program_that_dies_while_it_writes_does_no_harm(self):
         writer = ("import os,sqlite3,sys\ndb=sqlite3.connect(sys.argv[1],isolation_level=None,timeout=20)\ndb.execute('PRAGMA cache_size=5')\n"
+                  "db.execute('PRAGMA synchronous=OFF')\n"  # It writes in many steps. On a slow disk the copy would wait too long for it.
                   "db.execute('BEGIN IMMEDIATE')\ndb.execute(\"UPDATE cells SET source='999'||source\")\nos._exit(1)")
         with self.workbook() as book:
             book.mutate({'action': 'edit', 'operation_id': 'wide', 'expected_state': book.state(),
@@ -301,7 +302,7 @@ class CopyTests(CopyCase):
 
     def test_a_job_never_mixes_two_states(self):
         """All cells hold the same number, every edit gives them all a new one, and half of them are formulas."""
-        rnd, numbers, stop, failures = random.Random(7), {}, threading.Event(), []
+        rnd, numbers, stop, failures, length = random.Random(7), {}, threading.Event(), [], .1
         with self.workbook() as book:
             book.start_calculation_worker()
 
@@ -321,7 +322,7 @@ class CopyTests(CopyCase):
                         write(number)
                     except Exception as error:
                         failures.append(error)
-                    stop.wait(rnd.choice((0, .01, .05, .2, .5)))
+                    stop.wait(rnd.choice((0, .1, .5, 2, 4)) * length)  # Some jobs finish and others don't, also on a slow disk.
             write(1)
             seen, real = [], Workbook._list_rows
 
@@ -337,8 +338,10 @@ class CopyTests(CopyCase):
                             state = book.state()
                             jobs, request = self.prepare(book, c2=2)
                             seen.clear()
+                            started = time.monotonic()
                             jobs.start('list', request)
                         self.finish(jobs)
+                        length = max(length, time.monotonic() - started)
                         with jobs.journal('list') as (_, meta):
                             pass
                         jobs.release('list')
