@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """What a Python worker can see of the service, and what is left behind when it is stopped."""
 from contextlib import closing
+import json
 import multiprocessing
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import uuid
 
 from datahorizon import hooks, macro_runtime
+from datahorizon.client import LocalService
 from datahorizon.engine import EngineError, Workbook
 from datahorizon.workbook_code import activation, fingerprint
 
@@ -221,6 +223,34 @@ class WorkerIsolationTests(unittest.TestCase):
                 self.assertEqual(result['outcome'], 'committed', result)
                 self.assertEqual(seen.read_text(), "[None, 'visible']")
                 self.assertEqual(os.environ['DATAHORIZON_TOKEN'], 'secret')
+
+    def test_ambient_python_settings_do_not_reach_workers(self):
+        """The settings that python reads from its environment, the folder of a handler and the current folder add no modules."""
+        planted = Path(self.folder) / 'planted'
+        planted.mkdir()
+        for folder in (planted, Path(self.folder)):
+            (folder / 'ambient_module.py').write_text('', encoding='utf-8')
+        look = '''
+import importlib.util, json, os, sys
+def look():
+    return json.dumps([sys.flags.isolated, sys.flags.no_user_site, sys.flags.dont_write_bytecode, importlib.util.find_spec('ambient_module') is None])
+'''
+        handler, seen = Path(self.folder) / 'handler.py', Path(self.folder) / 'seen.txt'
+        handler.write_text(look + "def on_change(ctx, changes):\n    with open(%r, 'w') as file: file.write(look())\n" % str(seen), encoding='utf-8')
+        path, here = Path(self.folder) / 'ambient.dhwb', os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(planted)
+        with patch.dict(os.environ, PYTHONPATH=str(planted), PYTHONSTARTUP=str(planted / 'ambient_module.py'), PYTHONUSERBASE=str(planted)):
+            with LocalService() as client, client.open(path, create=True) as book:
+                macros = [dict(name='code', parameters=[], result=dict(type='text'))]
+                book.save_module('example', look + 'def code(ctx):\n    return look()\n', macros, fingerprint=book.code()['fingerprint'])
+                code = book.code()
+            with LocalService(handler, approved_code=[code['activation_key']]) as client, client.open(path) as book:
+                macro = book.run_macro('example', 'code', fingerprint=code['fingerprint'])['macro_result']
+                book.set(1, 1, '1')
+        os.chdir(here)
+        self.assertEqual(json.loads(macro), [1, 1, 1, True])
+        self.assertEqual(json.loads(seen.read_text()), [1, 1, 1, True])
 
 
 if __name__ == '__main__':
