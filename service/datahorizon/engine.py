@@ -5694,7 +5694,8 @@ class Workbook(CellReader):
             if time.monotonic()>deadline:
                 raise private_copy.copy_timeout(size,time.monotonic()-started,1)
 
-        check()
+        # A copy that nobody wants any more is stopped below, where its file is removed.
+        require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","The copy was cancelled",409)
         identity = _reserve_destination(destination)
         with _discarding(destination,identity,cancel_event):
             target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)

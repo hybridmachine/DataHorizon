@@ -250,6 +250,18 @@ class SaveCopyTests(unittest.TestCase):
         self.assertEqual(self.service_copy(lambda *_: None, operation_id='copy 1')['outcome'], 'committed')
         self.assertEqual(self.cells(self.copy), ['first', 'first'])
 
+    def test_cancelling_before_the_copy_starts_leaves_nothing_and_touches_no_other_file(self):
+        cancelled = threading.Event()
+        cancelled.set()
+        with self.assertRaises(EngineError) as error:
+            self.book.snapshot(self.copy, discard_event=cancelled)
+        self.assertEqual((error.exception.body['code'], error.exception.body['destination_removed']), ('CANCELLED', True))
+        self.assertFalse(self.copy.exists())
+        self.copy.write_text('mine')
+        with self.assertRaises(FileExistsError):
+            self.book.snapshot(self.copy, discard_event=cancelled)
+        self.assertEqual(self.copy.read_text(), 'mine')
+
     def test_cancelling_leaves_a_file_that_replaced_the_copy(self):
         self.book.close()
         mine = self.root / 'mine.txt'

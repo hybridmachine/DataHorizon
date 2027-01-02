@@ -4181,7 +4181,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(said.contains("held"),15000);
         saveDraftAs(window,destination,{},"saveCopyAction");
         QVERIFY(!exportAction->isEnabled());QVERIFY(cancel->isHidden()); // Short copies do not show the button.
-        QTRY_VERIFY_WITH_TIMEOUT(cancel->isVisible() && cancel->isEnabled(),5000);QVERIFY(QFileInfo::exists(destination));
+        QTRY_VERIFY_WITH_TIMEOUT(cancel->isVisible() && cancel->isEnabled(),5000);
+        // The service makes the file. A computer that pauses can show the button first.
+        QTRY_VERIFY2_WITH_TIMEOUT(QFileInfo::exists(destination),
+            qPrintable(status->text()+" | "+window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText()),10000);
         cancel->click();QVERIFY(!cancel->isEnabled());
         QTRY_VERIFY_WITH_TIMEOUT(cancel->isHidden(),10000);
         QVERIFY2(status->text().contains("Copy cancelled"),qPrintable(status->text()));QVERIFY(!QFileInfo::exists(destination));QVERIFY(exportAction->isEnabled());
