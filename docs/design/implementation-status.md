@@ -4,6 +4,12 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 new workbooks on a slow disk
+
+In a full run on Windows, one new and empty workbook could not be created: "Operation exceeded its time budget". Creating a file made seven transactions, one for nearly every table, and waited for the disk 28 times. All tables are now made in one transaction, with 4 waits. A computer that stops in between no longer leaves a file with only some of the tables. On a Linux container a new workbook takes 4 ms instead of 8 ms.
+
+The 5 seconds for opening limit how long the checks of a file may read. For a new workbook they now start after it was written, so a slow disk does not use them up. A test checks both.
+
 ## January 2, 2027 shorter full runs, and a valid API description
 
 **The full run on Windows took three hours**, because one machine ran everything in turn: 66 minutes of desktop tests, then 113 minutes of service tests. The service tests need no build. They now have jobs of their own, which run at the same time as the desktop tests. On Windows each Python version is split into four parts.

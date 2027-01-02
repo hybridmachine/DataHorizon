@@ -1062,8 +1062,8 @@ class Workbook(CellReader):
             self.db.execute("PRAGMA temp_store=FILE")
             if create:
                 from . import relational
-                self.db.executescript(SCHEMA + METADATA_SCHEMA + relational.SCHEMA)
-                self.db.execute("BEGIN IMMEDIATE")
+                # One transaction: outside of it, every table would wait for the disk four times.
+                self.db.executescript("BEGIN IMMEDIATE;" + SCHEMA + METADATA_SCHEMA + relational.SCHEMA)
                 CalculationStore.create(self.db, "main")
                 self.db.execute("INSERT INTO dh_meta VALUES(1,9,?,0)", (str(uuid.uuid4()),))
                 self.db.execute("INSERT INTO sheets VALUES(?,?,0)", (str(uuid.uuid4()), "Sheet1"))
@@ -1071,6 +1071,8 @@ class Workbook(CellReader):
                 init_store.set_sheets_digest(sheets_digest(self.db))
                 init_store.set_calculation_version(CALCULATION_VERSION)
                 self.db.execute("COMMIT")
+                if opening_deadline is None:
+                    self._opening_deadline=time.monotonic()+5  # This limits the checks below, not a slow disk.
             self.verify_file()
             open_verdict = None
             version_mismatch = False

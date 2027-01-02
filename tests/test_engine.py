@@ -16,7 +16,7 @@ import uuid
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from datahorizon import private_copy
+from datahorizon import engine as engine_module, private_copy
 from datahorizon.engine import EngineError, Workbook, encoded
 from datahorizon.formula import coordinates, has_sheet_reference, translate
 
@@ -372,6 +372,18 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.book.operation(failure.exception.body["operation_id"]),failure.exception.body)
         self.assertEqual([s["name"] for s in self.book.info()["sheets"]],["Sheet1"])
         self.assertEqual(self.book.db.execute("SELECT count(*) FROM cells").fetchone()[0],100000)
+
+    def test_create_writes_once_and_a_slow_disk_does_not_use_up_the_time_of_the_checks(self):
+        path, clock, late = Path(self.temp.name) / 'slow.dhwb', time.monotonic, []
+        create = engine_module.CalculationStore.create
+
+        def slow(*args):
+            late.append(6)
+            return create(*args)
+        with patch.object(engine_module.CalculationStore, 'create', slow), patch.object(engine_module.time, 'monotonic', lambda: clock() + sum(late)):
+            Workbook(path, create=True).close()
+        self.assertEqual(late, [6])
+        self.assertEqual(int.from_bytes(path.read_bytes()[24:28], 'big'), 1)  # SQLite counts the transactions here.
 
     def test_create_rejects_replacement_after_initialization(self):
         path=Path(self.temp.name)/"new-path.dhwb"; moved=Path(self.temp.name)/"created.dhwb"
