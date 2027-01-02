@@ -158,13 +158,14 @@ static QJsonObject altGrScenario(const QString &directory) {
     window.openBook(directory+"/altgr.dhwb",true);waitFor([&]{return opened.count()==1;},"AltGr: open failed");
     auto *grid=window.findChild<QTableView *>("grid");auto *layer=window.findChild<ChartLayer *>();auto *model=window.model();
     auto *next=window.findChild<QAction *>("selectNextChartAction");require(grid && layer && next,"AltGr: controls missing");
-    const auto apply=[&](const QJsonObject &operation,const char *message) {
-        const auto before=opened.count();window.submit(operation);waitFor([&]{return opened.count()>before;},message);
+    const auto apply=[&](const QJsonObject &operation,const QString &message) {
+        const auto before=opened.count();window.submit(operation);const bool applied=QTest::qWaitFor([&]{return opened.count()>before;},15000);
+        require(applied,qPrintable(message+": "+window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText()));
     };
     apply({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",5},{"source","1"}},QJsonObject{{"row",2},{"col",5},{"source","2"}}}}},"AltGr: data failed");
     const QJsonObject values{{"source",QJsonObject{{"kind","range"},{"sheet","Sheet1"},{"ref","E1:E2"}}}};
     apply({{"action","chart_create"},{"name","One"},{"anchor",QJsonObject{{"row",8},{"col",3}}},{"offset",QJsonObject{{"x",0},{"y",0}}},
-           {"size",QJsonObject{{"width",240},{"height",160}}},{"spec",QJsonObject{{"spec_version",1},{"type","column"},{"series",QJsonArray{QJsonObject{{"values",values}}}}}}},"AltGr: chart failed");
+           {"size",QJsonObject{{"width",240},{"height",160}}},{"spec",QJsonObject{{"spec_version",1},{"type","column"},{"series",QJsonArray{QJsonObject{{"name",QJsonObject{{"text","One"}}},{"values",values}}}}}}},"AltGr: chart failed");
     waitFor([&]{return next->isEnabled();},"AltGr: the chart never appeared");
     const auto handle=reinterpret_cast<HWND>(window.winId());window.raise();window.activateWindow();
     for(int wait=0;wait<100 && GetForegroundWindow()!=handle;++wait)QTest::qWait(50);
