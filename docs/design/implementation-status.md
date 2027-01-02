@@ -23,7 +23,7 @@ Every one of the 3,844 service tests still runs once for Python 3.13 and once fo
 
 Only the description was wrong. Requests and answers did not change.
 
-**Verification.** All 3,844 service tests ran on Linux with these packages. One failed, because of the changed SQLite in that Python, and passed with another. The first run with the new jobs has to show the time that it saves.
+**Verification.** All 3,844 service tests ran on Linux with these packages. One failed, because of the changed SQLite in that Python, and passed with another. The first [full run](https://github.com/hybridmachine/DataHorizon/actions/runs/53248137286) with the new jobs took 73 minutes. macOS and Linux were done after 45 and 34 minutes, and the Windows desktop job, now the longest, after 72. The service tests needed 12 to 61 minutes on each Windows machine. The run found one failure of DataHorizon, the [new workbook on a slow disk](#january-2-2027-new-workbooks-on-a-slow-disk), a desktop test on macOS with a race of its own, and a report whose expected time limits did not know the split desktop suite. All three are corrected. The corrections were not in that run.
 
 ## January 2, 2027 programs of a stopped Python worker
 
@@ -34,7 +34,7 @@ Workbook code can start other programs. Two cases left them running after their 
 
 As before, programs keep running when the code returned or raised its own exception. The worker leaves them out of the job just before it reports that. If the report arrives after the time limit, the operation fails and, on Windows only, the programs keep running.
 
-**Verification.** `test_worker_isolation` now runs on Windows too, and has new tests for rejected `ctx` calls, a service that is gone, and a program that leaves the job. They passed on Linux, and with Python 3.13 and 3.11 for Windows under Wine 9. Each new rule was taken out once, and the tests then failed. The 102 other test files that mention handlers, macros or rules passed on Linux (1,638 tests). Real Windows and macOS follow with the next full run.
+**Verification.** `test_worker_isolation` now runs on Windows too, and has new tests for rejected `ctx` calls, a service that is gone, and a program that leaves the job. They passed on Linux, and with Python 3.13 and 3.11 for Windows under Wine 9. Each new rule was taken out once, and the tests then failed. The 102 other test files that mention handlers, macros or rules passed on Linux (1,638 tests). The [full run](https://github.com/hybridmachine/DataHorizon/actions/runs/53248137286) then passed them on real Windows and macOS, with Python 3.13 and 3.11.
 **Cost on Windows:** the worker has to load `ctypes`, which took about 70 ms under Wine, where one edit with a handler takes about 1.6 s. It was not measured on real Windows.
 
 ### Failures look the same everywhere
@@ -62,7 +62,7 @@ A worker that ended without a result now says so, with its exit code or signal. 
 **Limits.** The desktop shows no progress for the copy, and its window stays busy until the copy is complete or cancelled. The CLI has no way to cancel one. A slow disk was simulated in the tests, not measured.
 
 **Verification**, on Linux with Python 3.13.18. New tests edit, write from another program, close the workbook, and keep changing it during a copy. They also copy a workbook with a WAL file and one whose last writer was killed. They passed with Python 3.11 for Windows under Wine 9 too.
-The whole service suite, 3,838 tests, passed. Two tests that measure speed missed their limit while four suites and a build ran at the same time, and passed alone. Of the desktop, the 43 tests about copying, saving and closing passed. macOS was not tried yet.
+The whole service suite, 3,838 tests, passed. Two tests that measure speed missed their limit while four suites and a build ran at the same time, and passed alone. Of the desktop, the 43 tests about copying, saving and closing passed. The [full run](https://github.com/hybridmachine/DataHorizon/actions/runs/53248137286) passed the service tests on macOS and real Windows too. How long a large copy takes there was not measured.
 
 ## January 2, 2027 letters that need AltGr on Windows
 
