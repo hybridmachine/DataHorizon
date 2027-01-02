@@ -24,8 +24,9 @@ needed longer. The workbook was locked meanwhile, so edits waited for the whole 
 
 **Limits.** Someone who edits a large workbook all the time has to start a list job again until a copy fits between two edits. **Save a copy** still has 5 seconds and locks the workbook.
 
-**Verification**, on Linux with Python 3.13.18 and SQLite 3.55.0. The eight test files for list jobs, queries, private copies and recovery passed, 168 tests. The whole service suite had not finished when this was written. New tests edit, write from another program, store results from another
-service, cancel, and close the workbook during a copy. One compares the rows and the results that jobs read with the state that was asked for, while another thread changes every cell. macOS, Windows and the desktop were not tested.
+**Verification**, on Linux with Python 3.13.18 and SQLite 3.55.0. The whole service suite, 3,820 tests, ran with 57 skipped and one failure. `test_sqlite_runtime` cannot hide the SQLite that is built into the Python of that container, and fails there without this change too. New tests edit, write from another program, store results from another
+service, cancel, and close the workbook during a copy. One compares the rows and the results that jobs read with the state that was asked for, while another thread changes every cell.
+`qualify_m3_m5.py` passed in seven runs, four of them at the same time. In those four its sort of 100,000 rows took 3.4 s, before 4.2 to 4.3 s, and the service needed at most 60 MiB. The old code passed its four runs there too, so only the slowed-down copy in the table shows the old failure. macOS, Windows and the desktop were not tested.
 
 ## December 27, 2026 service efficiency
 
