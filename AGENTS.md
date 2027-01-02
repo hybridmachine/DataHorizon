@@ -128,6 +128,8 @@ When implementing:
 - Keep identity, display order, stored inputs, and derived values distinct.
 - Add appropriate verification for transaction, formula, and hook semantics;
   document compatibility limitations and avoid silent data loss.
+- Test a change with the suites that cover it. The full suites run overnight on
+  all platforms; see [when to run which tests](docs/design/development.md#when-to-run-which-tests).
 
 See [the implementation plan](docs/design/implementation-plan.md) for proposed
 milestones and the decisions that must be resolved before implementation.

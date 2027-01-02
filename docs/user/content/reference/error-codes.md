@@ -68,7 +68,7 @@ Any error from a submitted write, including validation failures such as `STALE_S
 | `LIMIT_CHARTS` | 400 | rolled_back | The workbook already has 64 charts. | Delete charts you no longer need. |
 | `INVALID_INPUT` | 400 | rolled_back | A cell value is invalid, for example larger than 64 KiB. | Correct the value. |
 | `CANCELLED` | 409 | rejected or rolled_back | The operation or job was cancelled. | Check the outcome, then retry if needed. |
-| `TIMEOUT` | 400, 408, or 409 | rejected or rolled_back | The operation ran past its time budget, for example **Save a copy** taking more than 5 seconds. For a query or view of a large workbook, `workbook_bytes` and `copy_seconds` say how large the copy was and how long it took. | Retry with less work, or use a background job. For a large workbook, copy the closed file with your file manager. |
+| `TIMEOUT` | 400, 408, or 409 | rejected or rolled_back | The operation ran past its time budget, for example **Save a copy** taking more than 5 seconds. For a query, a view, or a job that lists or searches cells in a large workbook, `workbook_bytes` and `copy_seconds` say how large the copy was and how long it took. | Retry with less work, or use a background job. For a large workbook, copy the closed file with your file manager. |
 | `SNAPSHOT_FAILED` | 409 | rejected | Save a copy could not write the copy, for example because the destination already exists. | Choose a new path. Inspect any partial destination file. |
 | `SQLITE_FILE_CONFLICT` | 409 | rejected | The new file name conflicts with a database, journal, WAL or shared-memory file. | Keep the files together and choose another name. |
 | `OPERATION_FAILED` | 409 | rolled_back | The write failed while running. | Read `message`, fix the cause, and retry. |

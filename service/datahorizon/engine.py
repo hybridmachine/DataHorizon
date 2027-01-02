@@ -976,7 +976,7 @@ def _is_formula_item(item) -> bool:
 
 
 class Workbook(CellReader):
-    def __init__(self, path, create=False, readonly=False, handler=None, *, cancel_event=None, repair=False, approved_code=(), store=True, clock_source=None):
+    def __init__(self, path, create=False, readonly=False, handler=None, *, cancel_event=None, repair=False, approved_code=(), store=True, clock_source=None, opening_deadline=None):
         create, readonly, store = boolean(create, "create"), boolean(readonly, "readonly"), boolean(store, "store")
         from .workbook_code import approval_store
         self.approved_code=approval_store(approved_code)
@@ -1012,7 +1012,7 @@ class Workbook(CellReader):
         self.verified = False
         self.distrusted = False
         self.store_skips = 0
-        self.copied_states = []  # The state that each running copy of query_jobs reads. Such a copy starts again when the file changes.
+        self.copied_states = []  # The state that each running private copy reads. Such a copy starts again when the file changes.
         self._marks = None      # (revision, store generation, file change counter) while known to match self.version
         self._marks_at = None   # the connection's total_changes when _marks was last taken or found unavailable
         self.relational_issues=[]
@@ -1045,7 +1045,7 @@ class Workbook(CellReader):
         current=self.path.stat()
         require(bool(current.st_ino),"FILE_IDENTITY_UNAVAILABLE","This filesystem cannot identify an open native workbook",409)
         self.file_identity=(current.st_dev,current.st_ino)
-        self._opening_deadline=time.monotonic()+5
+        self._opening_deadline=time.monotonic()+5 if opening_deadline is None else opening_deadline
         self.db = None
         try:
             self.db = sqlite3.connect(self.path.as_uri() + ("?mode=ro" if readonly else "?mode=rw"),

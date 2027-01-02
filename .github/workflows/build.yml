@@ -1,8 +1,8 @@
 name: Development build and contracts
 
+# A pull request builds the app on macOS and runs the short suites. Everything else runs overnight, when somebody starts this
+# workflow on main for all platforms. Merging starts nothing, so it does not cancel a run on main.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   native-capture-experiment:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -76,7 +77,11 @@ jobs:
         run: |
           build/Release/desktop_tests.exe -functions
           build/Release/desktop_tests.exe scrollingPastTileLimitKeepsTheVisibleViewportLoaded -v1
+      - name: Short tests
+        if: github.event_name == 'pull_request'
+        run: ctest --test-dir build -C Release --output-on-failure -E "^(desktop|python_workspace|chart_authoring|views_desktop|view_wizard|service)(_[0-9]+)?$"
       - name: Contract and desktop tests
+        if: github.event_name != 'pull_request'
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Show the failed desktop tests
         if: failure()
@@ -177,6 +182,7 @@ jobs:
           if-no-files-found: ignore
 
   minimum-python:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

@@ -70,7 +70,7 @@ and function docstring in `service/datahorizon/`:
 | **REST Service & OpenAPI** | `launch.py`, `service.py` (REST router & OpenAPI/Swagger spec), `geometry_api.py`, `styles_api.py`, `names_api.py`, `sheet_tables_api.py`, `charts_api.py`, `code_api.py`, `bindings_api.py`, `relational_api.py`, `job_api.py` |
 | **Interchange (XLSX / ODS / CSV)** | `interchange.py`, `import_stage.py`, `xlsx_stream.py`, `xlsx_styles.py`, `xlsx_colors.py`, `xlsx_tables.py`, `xlsx_charts.py`, `ods.py`, `ods_stream.py`, `ods_formats.py`, `ods_tables.py`, `csv_import.py`, `geometry_interchange.py` |
 | **Python Programmability** | `macro_runtime.py`, `macros.py`, `workbook_code.py`, `hooks.py`, `code_approval.py`, `bindings.py` |
-| **Charts & Relational** | `charts.py`, `chart_resolve.py`, `chart_render.py`, `chart_sources.py`, `relational.py`, `relationships.py`, `query_sql.py`, `query_views.py`, `query_storage.py`, `query_jobs.py` |
+| **Charts & Relational** | `charts.py`, `chart_resolve.py`, `chart_render.py`, `chart_sources.py`, `relational.py`, `relationships.py`, `query_sql.py`, `query_views.py`, `query_storage.py`, `query_jobs.py`, `private_copy.py` |
 | **External Clients** | `client.py` (Python SDK `LocalService`, `WorkbookClient`), `cli.py` (managed & direct CLI) |
 
 ---

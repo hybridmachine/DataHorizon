@@ -25,8 +25,13 @@ struct Wizard {
         if(!window){failure="the wizard did not open. "+bench.issues();return false;}
         return !rows || settled();
     }
+    /// Whether the service still looks at the joins. The labels of the other steps, and those behind the SQL, say so too.
+    bool checking() const {
+        for(const auto *name:{"wizardJoinWarning","wizardRepeats"})for(const auto *label:window->findChildren<QLabel *>(name))if((label->accessibleName()+label->text()).contains("Checking"))return true;
+        return false;
+    }
     bool settled() {
-        if(QTest::qWaitFor([&]{return window->current() && !(text("wizardJoinWarning")+text("wizardRepeats")).contains("Checking");},Wait) && QTest::qWaitFor([&]{return loaded();},Wait))return true;
+        if(QTest::qWaitFor([&]{return window->current() && !checking();},Wait) && QTest::qWaitFor([&]{return loaded();},Wait))return true;
         failure="not settled: "+text("wizardPreviewStatus")+" | "+text("wizardStatus")+" | "+text("wizardNotice")+" | "+window->sql();
         for(auto *label:window->findChildren<QLabel *>())if(label->objectName().endsWith("Problem") && label->isVisibleTo(window))failure+=" | "+label->accessibleName();
         return false;

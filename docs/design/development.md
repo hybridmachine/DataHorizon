@@ -39,6 +39,18 @@ The [toolchain baseline](toolchain-packaging-baseline.md) lists the CTest
 limits for each suite on all platforms. The toolchain report checks these
 against the configured build. Operation, hook and request deadlines are
 independent of the suite limits.
+### When to run which tests
+
+Since January 2, 2027 the full tests run overnight, and not for every change.
+
+- **For a change**, run the tests that cover it: the test files of the changed modules and of their callers, and the
+  Qt suites of the changed windows. Say in the pull request what ran and what did not.
+- **A pull request** builds and installs the app on macOS and runs the short suites. It leaves out `desktop`, `python_workspace`,
+  `chart_authoring`, `views_desktop`, `view_wizard` and `service`, which take 66 of the 69 minutes, and the Python 3.11 job.
+- **Overnight**, *Development build and contracts* runs on `main` for all platforms, and what it finds is corrected. Start it
+  by hand with `platforms: all`. Merging starts no tests.
+- **Before a release candidate**, its revision needs a complete run that passes.
+
 Hosted macOS CI uses `macos-15`; GitHub's `macos-14` image entered retirement
 brownouts and is scheduled for removal on November 2, 2026.
 The numeric loopback service binds without reverse-DNS lookup, avoiding the

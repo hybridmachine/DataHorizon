@@ -4,6 +4,30 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 list jobs on large workbooks
+
+A job that sorts, filters or searches cells reads a private copy of the workbook. That copy and its checks had 5 seconds, also for a workbook of 335 MB, where a busy computer sometimes
+needed longer. The workbook was locked meanwhile, so edits waited for the whole copy.
+
+- **The time grows with the file:** 10 seconds, and one more for each 10 MB, as for queries. It does not count for the 60 seconds of the job.
+- **Edits do not wait for a copy.** List jobs and queries now copy with the same code. An edit, or a write by another program, ends the job with `STALE_STATE`. Nothing is lost by that, because the results of
+  a job were already withheld after any change. When another service only stores results, the copy starts again.
+- **One check instead of two.** The copy is validated and its integrity is checked when it is opened. Before, the same was also done while the workbook was locked.
+- **The reason is shown.** When the copy takes too long, the error has the size of the file and the seconds.
+
+| Workbook of 340 MB, on a Linux container with 4 cores | Before | After |
+| --- | --- | --- |
+| Copy and checks, 4 and 3 jobs | 1.0 to 1.3 s | 0.5 to 0.9 s |
+| An edit that starts 0.1 s after the job, 3 and 4 edits | 0.9 to 1.2 s | 0.004 to 0.14 s |
+| Slowed down by 45 ms for each step: the job | `TIMEOUT` after 5.1 s | Completed, with a copy of 8.1 s |
+| Slowed down: an edit during the copy | 5.1 s | 0.02 s |
+
+**Limits.** Someone who edits a large workbook all the time has to start a list job again until a copy fits between two edits. **Save a copy** still has 5 seconds and locks the workbook.
+
+**Verification**, on Linux with Python 3.13.18 and SQLite 3.55.0. The whole service suite, 3,820 tests, ran with 57 skipped and one failure. `test_sqlite_runtime` cannot hide the SQLite that is built into the Python of that container, and fails there without this change too. New tests edit, write from another program, store results from another
+service, cancel, and close the workbook during a copy. One compares the rows and the results that jobs read with the state that was asked for, while another thread changes every cell.
+`qualify_m3_m5.py` passed in seven runs, four of them at the same time. In those four its sort of 100,000 rows took 3.4 s, before 4.2 to 4.3 s, and the service needed at most 60 MiB. The old code passed its four runs there too, so only the slowed-down copy in the table shows the old failure. macOS, Windows and the desktop were not tested.
+
 ## December 27, 2026 service efficiency
 
 The [service efficiency plan](service-efficiency-plan.md) is carried out. The service does the same work with fewer instructions. With the same SQLite, results, limits, REST answers and native files did not change. The SQLite 3.55.0 of the app has [two new limits](#december-27-2026-sqlite-3550-in-the-macos-app).
@@ -26,7 +50,7 @@ The [service efficiency plan](service-efficiency-plan.md) is carried out. The se
 - With the SQLite 3.55.0 of the app, calls into SQLite need 3 to 7% more instructions, and writing a single row 11% more. With the Python of the app, the four kinds of work above still save 24 to 38%.
 - Some workbooks need more memory. One with formulas that read long texts took 91 and 92 MiB, before 68 and 75. [The plan](service-efficiency-plan.md#known-costs) lists the smaller costs.
 
-**Limits.** The private copy of a list job and its check have 5 seconds. For a workbook of 335 MB they took 1.1 to 4.6 s, depending on what else the Mac did, and such a job can fail. This limit is older than the plan.
+**Limits.** The private copy of a list job and its check have 5 seconds. For a workbook of 335 MB they took 1.1 to 4.6 s, depending on what else the Mac did, and such a job can fail. This limit is older than the plan. It is corrected, see above.
 
 **Verification**, on an Apple M1 that other programs kept busy. [The plan](service-efficiency-plan.md#qualification) has the details.
 

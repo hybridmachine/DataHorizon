@@ -15,7 +15,7 @@ import time
 import uuid
 
 from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
-from .engine import ANSWERS,Workbook,operation_fingerprint,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline,list_sort_key
+from .engine import ANSWERS,operation_fingerprint,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline,list_sort_key
 from .styles import sheet_styles_index
 from .formula import FormulaError
 from .temporal import Temporal,utc_clock
@@ -404,24 +404,17 @@ class OperationJobs:
             meta.update(status='completed',phase='Frozen read snapshot ready',processed=processed,matches=matches,order=(order+',' if order else '')+'seq');self.checkpoint(cancel,deadline)
             with db:self.save(db,meta)
 
-        if needs_values:
-            with wait_before_readonly_snapshot(
-                self.book,
-                [(meta['sheet'],r1,c1,r2,c2)],
-                deadline=deadline,
-                expected_state=meta['expected_state'],
-                cancel_event=cancel,
-                stale_message='Read inputs changed before snapshot',
-                copy_to=destination,
-            ) as (source,session_snap,unserved_snap,use_main_store,_,worker_idle),self.journal(identifier) as (db,meta):
-                _run_read(source,db,meta,session_snap=session_snap,unserved_snap=unserved_snap,use_main_store=use_main_store,worker_idle=worker_idle)
-        else:
-            with self.book.lock:
-                self.checkpoint(cancel,deadline)
-                self.book.refresh();require(self.book.state()==meta['expected_state'],'STALE_STATE','Read inputs changed before snapshot',409);self.book.snapshot(destination,cancel_event=cancel)
-                self.book.refresh();require(self.book.state()==meta['expected_state'],'STALE_STATE','Read inputs changed during snapshot',409)
-            with closing(Workbook(destination,readonly=True,store=False)) as source,self.journal(identifier) as (db,meta):
-                _run_read(source,db,meta)
+        with wait_before_readonly_snapshot(
+            self.book,
+            [(meta['sheet'],r1,c1,r2,c2)] if needs_values else [],  # A search of stored sources needs no results.
+            deadline=deadline,
+            expected_state=meta['expected_state'],
+            cancel_event=cancel,
+            stale_message='Read inputs changed before or during the copy of the workbook',
+            copy_to=destination,
+        ) as (source,session_snap,unserved_snap,use_main_store,_,worker_idle),self.journal(identifier) as (db,meta):
+            deadline+=source.copy_seconds  # The copy has a limit of its own.
+            _run_read(source,db,meta,session_snap=session_snap,unserved_snap=unserved_snap,use_main_store=use_main_store,worker_idle=worker_idle)
 
     def cancel(self,identifier,request=None):
         with self.lock:
@@ -444,4 +437,5 @@ class OperationJobs:
     def close(self):
         with self.lock:self.stopping=True;workers=list(self.active.values())
         for cancel,_ in workers:cancel.set()
-        for _,thread in workers:thread.join(timeout=.1)
+        # A cancelled copy closes the workbook in a moment. Windows cannot move an open file.
+        for _,thread in workers:thread.join(timeout=2 if self.book.copied_states else .1)
