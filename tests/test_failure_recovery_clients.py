@@ -221,7 +221,7 @@ class FailureRecoveryClientTests(unittest.TestCase):
                 book.set_fixed_array(1, 5, 2, 5, "=SEQUENCE(2)", operation_id="failed-upgrade")
             migration = failed.exception.body
             self.assertEqual((migration["code"], migration["outcome"]), ("HOOK_FAILED", "rolled_back"))
-            self.assertIn("handler exited", migration["message"])
+            self.assertIn("handler ended unexpectedly", migration["message"])
             self.assertEqual(book.refresh()["format_version"], 9)
             self.assertNotIn("fixed_arrays", book.read())
             receipts = seed_v17(book)
@@ -231,7 +231,7 @@ class FailureRecoveryClientTests(unittest.TestCase):
                 book.apply("edit", **request)
             rollback = failed.exception.body
             self.assertEqual((rollback["code"], rollback["outcome"]), ("HOOK_FAILED", "rolled_back"))
-            self.assertIn("handler exited", rollback["message"])
+            self.assertIn("handler ended unexpectedly", rollback["message"])
             receipts += (migration, rollback)
             self.check_book(book, 7, 1, receipts)
         with LocalService(hook) as client, client.open(path) as book:

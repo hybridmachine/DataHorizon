@@ -54,16 +54,17 @@ def build_report(build, grid_path):
         'recent_workbooks': 600,
         'service': 2400,
     }
+    split = {'desktop': 3}
     if current['system'] == 'Darwin':
         expected['development_bundle_signature'] = 30
     elif current['system'] == 'Windows':
-        # CMake splits these suites on Windows; each part keeps the whole suite's budget.
-        for suite, parts in (('desktop', 6), ('python_workspace', 2), ('chart_authoring', 3), ('views_desktop', 3), ('view_wizard', 3),
-                             ('excel_shortcuts', 2), ('recent_workbooks', 2)):
-            budget = expected.pop(suite)
-            expected.update({f'{suite}_{part}': budget for part in range(1, parts + 1)})
+        split = {'desktop': 6, 'python_workspace': 2, 'chart_authoring': 3, 'views_desktop': 3, 'view_wizard': 3, 'excel_shortcuts': 2,
+                 'recent_workbooks': 2}
         del expected['service']
         expected.update({f'service_{part}': 3600 for part in range(1, 5)})
+    for suite, parts in split.items():  # CMake splits these suites; each part keeps the whole suite's budget.
+        budget = expected.pop(suite)
+        expected.update({f'{suite}_{part}': budget for part in range(1, parts + 1)})
     if budgets != expected:
         raise RuntimeError(f'Test budgets differ from the documented baseline: {budgets}')
     frozen = grid['frozen_row']
