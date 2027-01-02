@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Tests for Stage 4A priority scheduling, session-local store, clock rules, cap behavior, and hook reuse."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 import sqlite3
@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from datahorizon import calculation_index, calculation_session, engine, table_promotion
+from datahorizon import calculation_index, calculation_session, calculation_worker, engine, table_promotion
 from datahorizon.calculation_store import CalculationStore
 from datahorizon.calculation_worker import CalculationWorker
 from datahorizon.engine import EngineError, Workbook
@@ -37,6 +37,21 @@ def wait_idle(book, timeout=5.0):
     )
     if not ok:
         raise AssertionError(f"Worker did not settle; status={book.calculation_status()}")
+
+
+@contextmanager
+def few_reads(case, limit):
+    """Fail when the background calculation reads more than ``limit`` cells.
+
+    A time limit would measure the disk as well: every 128 results are stored in a transaction of their own."""
+    reads, real = [], calculation_worker._Reader.raw
+
+    def raw(*args):
+        reads.append(None)
+        return real(*args)
+    with patch.object(calculation_worker._Reader, "raw", raw):
+        yield
+    case.assertLess(len(reads), limit)
 
 
 class CalculationSchedulerTests(unittest.TestCase):
@@ -608,7 +623,8 @@ class CalculationSchedulerTests(unittest.TestCase):
         book.start_calculation_worker()
         wait_idle(book)
         state_pair = (book.state(), book.version)
-        self.assertTrue(book.worker.is_idle_for(state_pair))
+        # The worker has one more look at the workbook after the last result, and is idle then.
+        self.assertTrue(book.worker.wait_until(lambda: book.worker.is_idle_for(state_pair), time.monotonic() + 10))
 
         with patch.object(book.worker, "set_visible_range", side_effect=AssertionError("must not wake on warm read")):
             resp = book.read("Sheet1", dict(r1=1, r2=1, c1=1, c2=2, calculation="cached"))
@@ -638,13 +654,12 @@ class CalculationSchedulerTests(unittest.TestCase):
 
         reopened = Workbook(path)
         self.addCleanup(reopened.close)
-        reopened.start_calculation_worker()
-        # Register Tier-2 visible range at the tail of the uncalculated chain.
-        t0 = time.monotonic()
-        reopened.read("Sheet1", dict(r1=rows - 5, r2=rows, c1=2, c2=2, calculation="cached"))
-        wait_idle(reopened, timeout=15.0)
-        elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 10.0, f"Deep-chain tail recalculation took too long: {elapsed:.2f}s")
+        # Each cell of the chain is read about twice. Walking the chain again for every batch takes 16 reads for each.
+        with few_reads(self, 4 * rows):
+            reopened.start_calculation_worker()
+            # Register Tier-2 visible range at the tail of the uncalculated chain.
+            reopened.read("Sheet1", dict(r1=rows - 5, r2=rows, c1=2, c2=2, calculation="cached"))
+            wait_idle(reopened, timeout=60.0)
         tail = reopened.read("Sheet1", dict(r1=rows, r2=rows, c1=2, c2=2, calculation="fresh"))["cells"][0]
         self.assertEqual((tail["calculation"], tail["value"]), ("current", rows))
         top = reopened.read("Sheet1", dict(r1=1, r2=1, c1=3, c2=3, calculation="fresh"))["cells"][0]
@@ -668,12 +683,10 @@ class CalculationSchedulerTests(unittest.TestCase):
 
         reopened = Workbook(path)
         self.addCleanup(reopened.close)
-        t0 = time.monotonic()
-        reopened.start_calculation_worker()
-        # No visible read: pure Tier-3 background page scan starting at A1 (=B4000+10).
-        wait_idle(reopened, timeout=15.0)
-        elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 10.0, f"Background-scan deep chain took too long: {elapsed:.2f}s")
+        with few_reads(self, 4 * rows):
+            reopened.start_calculation_worker()
+            # No visible read: pure Tier-3 background page scan starting at A1 (=B4000+10).
+            wait_idle(reopened, timeout=60.0)
         top = reopened.read("Sheet1", dict(r1=1, r2=1, c1=1, c2=1, calculation="fresh"))["cells"][0]
         self.assertEqual((top["calculation"], top["value"]), ("current", rows + 10))
 
