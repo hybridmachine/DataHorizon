@@ -60,6 +60,7 @@ COMMITTED_CACHES = ("_spill_candidates", "_spill_candidates_loaded", "_source_fo
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
+SAVE_TRIES = 3                  # copies that edits may interrupt before Save a copy holds the workbook
 SNAPSHOT_SECONDS = 5
 # Bounds of the private copy a streamed whole-workbook read takes (Workbook.stream_workbook).
 SNAPSHOT_BYTES = 2*1024**3     # largest native file copied
@@ -1435,7 +1436,8 @@ class Workbook(CellReader):
                 from . import relational
                 registered,altered=relational.validate_schema(db,signature,BASE_SCHEMA18 if meta[0][0]>=18 else SCHEMA+METADATA_SCHEMA)
                 if db is self.db:self.altered_views=altered
-                self.relational_issues=relational.validate_data(db,registered,deadline,repair=self.repair)
+                issues=relational.validate_data(db,registered,deadline,repair=self.repair)
+                if db is self.db:self.relational_issues=issues  # A copy can be older than the open workbook.
             else:
                 require(signature == (EXPECTED_SCHEMA3 if meta[0][0]==3 else EXPECTED_SCHEMA),"FORMAT_VERSION","Native schema/version mismatch",409)
             if meta[0][0]>=3:
@@ -5643,32 +5645,94 @@ class Workbook(CellReader):
                     self._calculators.clear()
 
     def snapshot(self, path, *, cancel_event=None):
-        with self.lock:
-            deadline = time.monotonic()+SNAPSHOT_SECONDS
-            def progress(*_):
-                require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
-                require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; preserve any destination for inspection")
+        """Save a checked copy at a new path, while others can go on editing.
 
-            self.verify_file()
-            destination = native_path(path, create=True)
-            require(destination != self.path, "SAME_FILE", "Choose a different path")
-            progress()
-            identity = _reserve_destination(destination)
-            target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)
+        The copy starts again when anything is written meanwhile. After SAVE_TRIES the workbook is held for a last, short try, so
+        that a workbook that changes all the time can be saved too."""
+        from . import private_copy
+        from .calculation_wait import _consumer_lock
+
+        self.verify_file()
+        destination = native_path(path, create=True)
+        require(destination != self.path, "SAME_FILE", "Choose a different path")
+        size = private_copy.stored_bytes(self.path)
+        started = time.monotonic()
+        deadline = started+min(private_copy.copy_limit(size),private_copy.SAVE_SECONDS)
+        tries = 1
+
+        def check():
+            require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
+            if time.monotonic()>deadline:
+                raise private_copy.copy_timeout(size,time.monotonic()-started,1)
+
+        check()
+        identity = _reserve_destination(destination)
+        target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)
+        try:
+            _verify_destination(destination,identity)
+            while tries<=SAVE_TRIES:
+                try:
+                    self._copy_unlocked(target,check,cancel_event)
+                    break
+                except private_copy.Moved:
+                    tries += 1
+            else:
+                with _consumer_lock(self,cancel_event):
+                    deadline = max(deadline,time.monotonic()+SNAPSHOT_SECONDS)
+                    held = time.monotonic()+SNAPSHOT_SECONDS
+
+                    def progress(*_):
+                        check()
+                        require(time.monotonic()<=held,"TIMEOUT",
+                                f"The workbook changed {SAVE_TRIES} times while DataHorizon copied it. Try again when the edits pause",409)
+
+                    self.db.backup(target,pages=private_copy.COPY_PAGES,progress=progress,sleep=0.01)
+            _verify_destination(destination,identity)
             try:
-                _verify_destination(destination,identity)
-                progress()
-                self.db.backup(target,pages=256,progress=progress,sleep=0.01)
-                _verify_destination(destination,identity)
                 with sql_deadline(target,deadline,cancel_event=cancel_event):
                     self.validate(target,deadline=deadline)
                     check_integrity(target,deadline)
-                self.verify_file()
-                _verify_destination(destination,identity)
-            finally:
-                target.close()
-            progress()
-            return {"path": str(destination), "outcome": "committed"}
+            except EngineError as error:
+                if error.body["code"]=="TIMEOUT":
+                    raise private_copy.copy_timeout(size,time.monotonic()-started,1) from error
+                raise
+            self.verify_file()
+            _verify_destination(destination,identity)
+        finally:
+            target.close()
+        check()
+        return {"path": str(destination), "outcome": "committed"}
+
+    def _copy_unlocked(self, target, check, cancel_event):
+        """Copy the stored workbook into ``target``. Only the first look needs its lock: no edit is half done then. Raise Moved
+        when anything was written before the copy was complete."""
+        from . import private_copy
+        from .calculation_wait import _consumer_lock
+
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro",uri=True,isolation_level=None,timeout=0)) as source:
+            try:
+                while True:
+                    check()
+                    try:
+                        with _consumer_lock(self,cancel_event):
+                            version = source.execute("PRAGMA data_version").fetchone()[0]
+                            state = self.state()
+                            self.copied_states.append(state)  # This session keeps its new results back until the copy is there.
+                        break
+                    except sqlite3.OperationalError as error:
+                        if not private_copy.busy(error):
+                            raise
+                    time.sleep(0.01)  # Another program is writing. Do not hold the workbook meanwhile.
+                try:
+                    private_copy.copy_pages(source,target,version,check,keep=True)
+                finally:
+                    self.copied_states.remove(state)
+            except sqlite3.Error as error:
+                if self.readonly or not private_copy.left_by_a_dead_writer(error):
+                    raise
+                with self.lock:
+                    self.state()  # Only a connection that can write puts the file in order.
+                raise private_copy.Moved from error
 
     def csv_export(self, sheet, args, *, cancel_event=None):
         from .calculation_wait import wait_and_pin

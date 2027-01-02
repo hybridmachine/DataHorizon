@@ -75,7 +75,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | **SQL queries** | SQL text up to 64 KiB; up to 64 `:name` parameters; results up to 100,000 rows, 1,000,000 values, and a 64 MiB result spool; the private copy of the workbook may take 10 seconds, plus one for each 10 MB of the file |
 | **Jobs that list or search cells** | Up to 100,000 cells and a 64 MiB result spool per operation job; the private copy of the workbook may take 10 seconds, plus one for each 10 MB of the file, and the rest of the job 60 seconds; the job stops with `STALE_STATE` if the workbook changes during the copy |
 | **Table and query export** | Up to 10,000 values (including headers) and 4 MiB per export |
-| **Save a copy** | The whole copy and its validation must finish within 5 seconds, or it fails with `TIMEOUT`. Copy large closed workbooks with your file manager instead. |
+| **Save a copy** | The copy and its checks may take 10 seconds, and one more for each 10 MB of the workbook, but at most 15 minutes. After that it fails with `TIMEOUT`. Others can go on editing meanwhile. |
 | **Inline JSON requests** | 4 MiB per request; use the staged upload and export jobs for whole XLSX/ODS workbooks |
 
 ## Interchange Feature Matrix

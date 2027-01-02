@@ -164,8 +164,9 @@ class SnapshotClients(unittest.TestCase):
             book.set(1, 1, "7")
             request = client.request
 
-            def drop_response(*args):
-                request(*args)
+            def drop_response(*args, timeout):
+                self.assertEqual(timeout, sdk.SAVE_SECONDS)
+                request(*args, timeout=timeout)
                 raise ConnectionResetError("Acknowledgement lost")
 
             with patch.object(client, "request", side_effect=drop_response) as send:

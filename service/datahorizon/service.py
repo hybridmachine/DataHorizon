@@ -209,7 +209,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/operations/{operation}": ("get", "Durable outcome lookup"),
     "/v1/workbooks/{workbook}/operations/{operation}/status": ("get", "Poll a large structural operation"),
     "/v1/workbooks/{workbook}/operations/{operation}/cancel": ("post", "Request cooperative cancellation; inspect the final receipt"),
-    "/v1/workbooks/{workbook}/snapshot": ("post", "Exclusive consistent native copy"),
+    "/v1/workbooks/{workbook}/snapshot": ("post", "Checked, consistent native copy. Others can go on editing meanwhile"),
     "/v1/workbooks/{workbook}/close": ("post", "Release this client handle; other client handles remain valid"),
     "/v1/workbooks/{workbook}/export/csv": ("post", "Consistent values-only CSV export"),
     "/v1/uploads/{upload}": ("put", f"Stream a raw spreadsheet package of 1 byte to {LARGE_PACKAGE//(1024*1024)} MiB into private staging; never parsed by this route"),
@@ -1629,6 +1629,7 @@ class Service(ThreadingHTTPServer):
                         ["calculation", "wait"],
                         ["range"],
                         ["clipboard"],
+                        ["snapshot"],
                         ["charts", "suggest"],
                         ["summary"],
                         ["list"],
@@ -1670,6 +1671,19 @@ class Service(ThreadingHTTPServer):
             _check_cancelled()
             return result
 
+        if method == "POST" and suffix == ["snapshot"]:
+            require(isinstance(body.get("path"), str) and body["path"] and "\x00" not in body["path"],
+                    "INVALID_PATH", "A native copy destination path is required")
+            try: return book.snapshot(body["path"], cancel_event=cancel)
+            except (EngineError,OSError,sqlite3.Error) as error:
+                if not isinstance(error,EngineError):
+                    error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
+                elif error.body["code"] == "CANCELLED" and self._stopping:
+                    error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
+                elif error.body["code"] == "CANCELLED":
+                    error=EngineError("NOT_FOUND","Workbook handle was released during the copy. Preserve any destination for inspection",404)
+                error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=True)
+                raise error
         if method == "GET" and suffix == ["calculation", "status"]:
             with book.lock:
                 status = book.calculation_status()
@@ -2188,18 +2202,6 @@ class Service(ThreadingHTTPServer):
             return book.operation(unquote(suffix[1]))
         if method == "GET" and len(suffix) == 3 and suffix[0] == "operations" and suffix[2] == "status":
             return self._structure_status(book, unquote(suffix[1]))
-        if method == "POST" and suffix == ["snapshot"]:
-            require(isinstance(body.get("path"), str) and body["path"] and "\x00" not in body["path"],
-                    "INVALID_PATH", "A native copy destination path is required")
-            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
-            try: return book.snapshot(body["path"], cancel_event=self._stop_event)
-            except (EngineError,OSError,sqlite3.Error) as error:
-                if not isinstance(error,EngineError):
-                    error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
-                elif error.body["code"] == "CANCELLED" and self._stopping:
-                    error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
-                error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=True)
-                raise error
         if method == "POST" and len(suffix) == 3 and suffix[0] == "export" and suffix[1] in LARGE_FORMATS and suffix[2] == "jobs":
             return self._start_export(book,body,suffix[1])
         if method == "POST" and suffix in (["export", "xlsx"],["export","ods"]):

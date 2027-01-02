@@ -347,9 +347,12 @@ the interrupt handler before rollback/receipt recording. Managed validation uses
 the remaining operation budget. Checks after hooks and immediately before COMMIT
 reject operations whose budget is already expired.
 Replace All uses that same deadline for SQL and display evaluation; standalone
-Find has a two-second search budget. Snapshot backup and
-validation also have a five-second budget, including busy retries. A timed-out
-copy preserves its destination for inspection. These deadlines are cooperative
+Find has a two-second search budget. Snapshot backup and validation have 10
+seconds, and one more for each 10 MB, at most 900, including busy retries. The
+copy does not hold the workbook and starts again after any write. After three
+interrupted tries it holds the workbook for at most five seconds. Releasing the
+last handle cancels it. A timed-out or cancelled copy preserves its destination
+for inspection. These deadlines are cooperative
 checks between SQLite instructions/backup steps, not hard cancellation of a
 blocked operating-system I/O call. Ordinary operations and atomic jobs have no
 chunked commits. Explicit [batched operation jobs](m3-m5-next-ten.md) commit each

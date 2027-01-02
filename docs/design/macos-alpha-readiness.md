@@ -116,8 +116,8 @@ Draft text for testers who used an earlier image:
 - **More keys work as in Excel**, for example `⌘T` for a table. Some old keys
   changed: `⌘R` only fills to the right, and refresh is `F5`.
 - **Open Recent** in the File menu lists the last five workbooks.
-- **Large workbooks wait less.** Sorting, filtering, searching and queries no
-  longer hold up your edits. Editing meanwhile ends such a job. Start it again.
+- **Large workbooks wait less.** Saving a copy has more time. Sorting, filtering,
+  searching and queries no longer hold up your edits. Editing meanwhile ends such a job. Start it again.
 - **The file format changes with the first sheet source or view.** That workbook
   moves to format version 18, and older images cannot open it. Keep a copy before
   you try this. Undo does not take the upgrade back.

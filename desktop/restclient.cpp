@@ -154,7 +154,7 @@ void RestClient::readFor(QObject *owner, const QString &path, const QJsonObject 
     });
 }
 
-void RestClient::requestInSession(const QString &path, const QJsonObject &body, const Callback &callback, bool post) {
+void RestClient::requestInSession(const QString &path, const QJsonObject &body, const Callback &callback, bool post, int timeoutMs) {
     // request() drops old replies. Complete the local wait on reconfiguration.
     auto session=std::make_shared<QMetaObject::Connection>();
     *session=connect(this,&RestClient::configured,this,[session,callback]{
@@ -164,7 +164,7 @@ void RestClient::requestInSession(const QString &path, const QJsonObject &body, 
     request(path,body,[session,callback](QJsonObject result,QString error){
         QObject::disconnect(*session);
         callback(result,error);
-    },post);
+    },post,timeoutMs);
 }
 
 void RestClient::cancel(QNetworkReply *reply) {

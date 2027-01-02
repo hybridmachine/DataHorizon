@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Copy a workbook into a private file without holding it, for queries and list jobs.
+"""Copy a workbook into another file without holding it, for queries, list jobs and Save a copy.
 
 SQLite holds the workbook for one step at a time, so whoever edits it waits for a few milliseconds at most. What was copied counts
 only when nobody wrote anything from before the first look at the workbook until after the last step."""
@@ -13,6 +13,7 @@ from .engine import EngineError
 # drive writes. A disk that is slower than this gives an error instead of a job that seems to hang.
 COPY_SECONDS=10
 COPY_RATE=10_000_000
+SAVE_SECONDS=900  # The most for Save a copy, because its client waits for one answer.
 COPY_PAGES=256  # SQLite holds the workbook for one step of this many pages, a few milliseconds. Whoever writes waits that long.
 
 
@@ -39,7 +40,8 @@ class Clock:
     def __exit__(self,*_):self.took+=time.monotonic()-self.started;self.deadline=math.inf
 
 
-def _busy(error):
+def busy(error):
+    """Another program holds the workbook at this moment."""
     return getattr(error,'sqlite_errorcode',0)&255 in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED)
 
 
@@ -54,17 +56,19 @@ def written(source,check):
         check()
         try:return source.execute('PRAGMA data_version').fetchall()[0][0]
         except sqlite3.OperationalError as error:
-            if not _busy(error):raise
+            if not busy(error):raise
         time.sleep(.001)  # Someone is writing at this moment.
 
 
-def copy_pages(source,target,version,check,pages=COPY_PAGES):
-    """Copy the file of ``source``, which ``written`` gave this version, step by step. Raise Moved after any write by others."""
+def copy_pages(source,target,version,check,pages=COPY_PAGES,*,keep=False):
+    """Copy the file of ``source``, which ``written`` gave this version, step by step. Raise Moved after any write by others.
+
+    With ``keep`` somebody needs the copy later, so SQLite protects it against a crash or a power failure."""
     def progress(status,*_):
         check()
         if status not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and written(source,check)!=version:raise Moved
-    # Nobody needs this file after a crash.
-    target.execute('PRAGMA synchronous=OFF');target.execute('PRAGMA journal_mode=OFF').fetchall()
+    if not keep:  # Nobody needs this file after a crash.
+        target.execute('PRAGMA synchronous=OFF');target.execute('PRAGMA journal_mode=OFF').fetchall()
     source.backup(target,pages=pages,progress=progress,sleep=.001)
     if written(source,check)!=version:raise Moved
 

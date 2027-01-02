@@ -12,9 +12,11 @@ DataHorizon stores every accepted edit in the workbook file as soon as it commit
 
 - Choose a new path. A file or symbolic link already at that path prevents saving.
 - If you see `SQLITE_FILE_CONFLICT`, keep the files together and choose another name. For example, `report.dhwb-wal` may hold changes to `report.dhwb` even when the main file is missing. New workbooks and native copies also protect files ending in `-journal` and `-shm`.
-- The **whole** copy, including validation, has a **5-second** budget. On `TIMEOUT`, DataHorizon preserves the original workbook and any file created at the destination.
+- The copy and its checks may take **10 seconds, and one more for each 10 MB** of the workbook, but at most 15 minutes. On `TIMEOUT`, DataHorizon preserves the original workbook and any file created at the destination.
+- Other programs that use the same service can go on editing. The copy holds one complete state of the workbook. When somebody edits it meanwhile, the copy starts again. After three such starts DataHorizon holds the workbook for up to 5 seconds and copies it then.
+- If you close the workbook during the copy, the copy ends. The file at the new path is then not a usable workbook.
 - If the status says **Native copy unconfirmed**, the original workbook remains open. Even a complete copy can lose its confirmation. Use the path in the Issues dock to inspect the file and verify the expected data. Choose a new path for another attempt.
-- Large workbooks can exceed the 5-second budget. Before copying a large workbook in the file manager, close all applications and services using it. If a journal, WAL or shared-memory file remains alongside it, preserve the full set and use a SQLite backup tool. Copying only the `.dhwb` file can omit changes.
+- Before you copy a workbook in the file manager instead, close all applications and services using it. If a journal, WAL or shared-memory file remains alongside it, preserve the full set and use a SQLite backup tool. Copying only the `.dhwb` file can omit changes.
 
 Scripts can use the [CLI](cli-guide.html) command `snapshot backup.dhwb`
 or the [Python SDK](../python/python-sdk.html) method `book.snapshot("backup.dhwb")`.

@@ -4,6 +4,25 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 Save a copy of large workbooks
+
+**Save a copy** had 5 seconds, whatever the size, and held the workbook during that time. On a slow disk a large workbook could never be copied, and edits by other programs waited.
+
+- **The time grows with the file**, as for queries and list jobs: 10 seconds, and one more for each 10 MB, at most 15 minutes. The SDK, the CLI and the desktop wait that long for the answer. Before, they stopped after 15 seconds.
+- **Nobody waits for the copy.** It uses the same code as the [copies of list jobs](#january-2-2027-list-jobs-on-large-workbooks), but SQLite protects this file against a crash. It always holds one complete state. After any write the copy starts again.
+- **A workbook that changes all the time can be copied too.** After three interrupted tries the workbook is held for at most 5 seconds, as before.
+- **Closing the workbook ends the copy.** Before, closing waited for it. The unfinished file cannot be opened as a workbook.
+
+| Workbook of 340 MB, on a Linux container with 4 cores, three runs | Before | After |
+| --- | --- | --- |
+| An edit that starts 0.1 s after the copy | 0.55 to 0.57 s | 0.013 to 0.014 s |
+| The copy and its checks, with that edit | 0.64 to 0.66 s | 0.80 to 0.87 s, because it starts again |
+
+**Limits.** The desktop shows no progress and has no Cancel for the copy, and its window stays busy until the copy is complete. A slow disk was simulated in the tests, not measured.
+
+**Verification**, on Linux with Python 3.13.18. New tests edit, write from another program, close the workbook, and keep changing it during a copy. They also copy a workbook with a WAL file and one whose last writer was killed. They passed with Python 3.11 for Windows under Wine 9 too.
+The whole service suite, 3,838 tests, passed. Two tests that measure speed missed their limit while four suites and a build ran at the same time, and passed alone. Of the desktop, the 43 tests about copying, saving and closing passed. macOS was not tried yet.
+
 ## January 2, 2027 letters that need AltGr on Windows
 
 Windows reports AltGr as `Ctrl+Alt`. Two things went wrong with that (#237):
@@ -51,7 +70,7 @@ needed longer. The workbook was locked meanwhile, so edits waited for the whole 
 | Slowed down by 45 ms for each step: the job | `TIMEOUT` after 5.1 s | Completed, with a copy of 8.1 s |
 | Slowed down: an edit during the copy | 5.1 s | 0.02 s |
 
-**Limits.** Someone who edits a large workbook all the time has to start a list job again until a copy fits between two edits. **Save a copy** still has 5 seconds and locks the workbook.
+**Limits.** Someone who edits a large workbook all the time has to start a list job again until a copy fits between two edits. **Save a copy** still had 5 seconds and held the workbook. That is corrected, see above.
 
 **Verification**, on Linux with Python 3.13.18 and SQLite 3.55.0. The whole service suite, 3,820 tests, ran with 57 skipped and one failure. `test_sqlite_runtime` cannot hide the SQLite that is built into the Python of that container, and fails there without this change too. New tests edit, write from another program, store results from another
 service, cancel, and close the workbook during a copy. One compares the rows and the results that jobs read with the state that was asked for, while another thread changes every cell.

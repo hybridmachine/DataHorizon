@@ -7474,7 +7474,7 @@ void MainWindow::saveCopy(bool firstSave) {
         }
         setBusy(false, tr("Native copy stored"));
         if (firstSave) openBook(path); else rememberWorkbook(path);
-    });
+    }, true, 930000); // The service stops its copy after 900 seconds at the latest.
 }
 
 void MainWindow::save(bool copy) {

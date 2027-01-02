@@ -58,7 +58,7 @@ public:
     void readFor(QObject *owner, const QString &path, const QJsonObject &body, const std::function<bool()> &wanted, const Callback &callback, int pauseMs = 250);
     /// Resolve a UI wait once, reporting SERVICE_CHANGED if configure() invalidates the reply.
     /// Durable mutations still require operation ID reconciliation.
-    void requestInSession(const QString &path, const QJsonObject &body, const Callback &callback, bool post = true);
+    void requestInSession(const QString &path, const QJsonObject &body, const Callback &callback, bool post = true, int timeoutMs = 15000);
     /**
      * @brief Streams @p filePath to `PUT /v1/uploads/{id}` without reading it into memory.
      *

@@ -109,6 +109,7 @@ APPLY_SECONDS = 330
 JOB_WAIT_SECONDS = 330
 SOURCE_SECONDS = 150
 QUERY_SECONDS = 90
+SAVE_SECONDS = 930  # The service stops its copy after 900 seconds at the latest.
 COPYING = "Copying private snapshot"  # The phase of a query job until its private copy of the workbook is there
 DOWNLOAD_CHUNK = 64 * 1024
 
@@ -458,7 +459,7 @@ class WorkbookClient:
         path = str(native_path(name, create=True))
         path.encode("utf-8")
         try:
-            result = self.client.request(self.base + "/snapshot", {"path": path})
+            result = self.client.request(self.base + "/snapshot", {"path": path}, timeout=SAVE_SECONDS)
         except APIError as error:
             if error.body.get("outcome") == "unknown" and "copy_outcome" not in error.body:
                 raise SnapshotOutcomeUnknown(path) from error

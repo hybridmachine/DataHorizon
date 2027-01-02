@@ -35,7 +35,7 @@ Edits commit to the file immediately, so saving is about **naming** a workbook o
 Both commands write the copy with the same rules:
 
 - The destination must not exist yet. An existing file is never replaced; choosing one fails with `SNAPSHOT_FAILED`.
-- The copy and validation have a **5-second** budget. If the service times out or confirmation is lost, the original stays open. Preserve the destination and [inspect the copy](recovery-and-reliability.html) before relying on it.
+- The copy and its checks may take 10 seconds, and one more for each 10 MB of the workbook. If the service times out or confirmation is lost, the original stays open. Preserve the destination and [inspect the copy](recovery-and-reliability.html) before relying on it.
 
 See [Troubleshooting](troubleshooting.html#where-datahorizon-keeps-files) for where the recovery folder is on each operating system, and [Keyboard Shortcuts](@root/reference/keyboard-shortcuts.html) for all shortcuts.
 

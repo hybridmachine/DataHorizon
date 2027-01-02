@@ -16,6 +16,7 @@ import uuid
 from unittest.mock import patch
 from types import SimpleNamespace
 
+from datahorizon import private_copy
 from datahorizon.engine import EngineError, Workbook, encoded
 from datahorizon.formula import coordinates, has_sheet_reference, translate
 
@@ -295,12 +296,11 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(failure.exception.body["code"],"INVALID_FORMAT")
 
     def test_snapshot_validates_the_copied_catalog_and_schema(self):
-        destination=Path(self.temp.name)/"incompatible-copy.dhwb"; original=self.book.db
-        class ChangedDuringBackup:
-            def backup(self,target,**kwargs):
-                original.backup(target,**kwargs)
-                target.execute("CREATE TRIGGER injected AFTER UPDATE ON cells BEGIN SELECT 1; END")
-        with patch.object(self.book,"db",ChangedDuringBackup()):
+        destination=Path(self.temp.name)/"incompatible-copy.dhwb"; original=private_copy.copy_pages
+        def changed_during_copy(source,target,*args,**kwargs):
+            original(source,target,*args,**kwargs)
+            target.execute("CREATE TRIGGER injected AFTER UPDATE ON cells BEGIN SELECT 1; END")
+        with patch.object(private_copy,"copy_pages",changed_during_copy):
             with self.assertRaises(EngineError) as failure: self.book.snapshot(destination)
         self.assertEqual(failure.exception.body["code"],"SCHEMA_CHANGED")
         self.assertTrue(destination.is_file())
@@ -312,7 +312,7 @@ class EngineTests(unittest.TestCase):
         direct.execute("BEGIN EXCLUSIVE")
         release=threading.Timer(0.4,lambda:direct.execute("ROLLBACK")); release.start()
         try:
-            with patch("datahorizon.engine.SNAPSHOT_SECONDS",0.05,create=True):
+            with patch.object(private_copy,"COPY_SECONDS",0.05):
                 with self.assertRaises(EngineError) as failure: self.book.snapshot(destination)
             self.assertEqual(failure.exception.body["code"],"TIMEOUT")
             self.assertTrue(destination.is_file())
@@ -396,11 +396,10 @@ class EngineTests(unittest.TestCase):
 
     def test_failed_snapshot_preserves_another_writers_replacement(self):
         self.edit((1,1,"7")); destination=Path(self.temp.name)/"snapshot.dhwb"; moved=Path(self.temp.name)/"owned.dhwb"
-        class FailingBackup:
-            def backup(self,target,**kwargs):
-                target.close(); destination.rename(moved); destination.write_bytes(b"another writer's file")
-                raise OSError("Injected backup failure")
-        with patch.object(self.book,"db",FailingBackup()):
+        def failing_copy(source,target,*args,**kwargs):
+            target.close(); destination.rename(moved); destination.write_bytes(b"another writer's file")
+            raise OSError("Injected backup failure")
+        with patch.object(private_copy,"copy_pages",failing_copy):
             with self.assertRaises(OSError): self.book.snapshot(destination)
         self.assertEqual(destination.read_bytes(),b"another writer's file")
         self.assertEqual(self.cells()[(1,1)]["value"],7)
@@ -421,11 +420,10 @@ class EngineTests(unittest.TestCase):
 
     def test_snapshot_rejects_replacement_after_backup_without_removing_it(self):
         self.edit((1,1,"7")); destination=Path(self.temp.name)/"snapshot.dhwb"; moved=Path(self.temp.name)/"completed.dhwb"
-        original=self.book.db
-        class ReplacingBackup:
-            def backup(self,target,**kwargs):
-                original.backup(target,**kwargs); target.close(); destination.rename(moved); destination.write_bytes(b"replacement")
-        with patch.object(self.book,"db",ReplacingBackup()):
+        original=private_copy.copy_pages
+        def replacing_copy(source,target,*args,**kwargs):
+            original(source,target,*args,**kwargs); target.close(); destination.rename(moved); destination.write_bytes(b"replacement")
+        with patch.object(private_copy,"copy_pages",replacing_copy):
             with self.assertRaises(EngineError) as failure: self.book.snapshot(destination)
         self.assertEqual(failure.exception.body["code"],"FILE_CHANGED")
         self.assertEqual(destination.read_bytes(),b"replacement")

@@ -95,7 +95,7 @@ A macro has 2 seconds to run. All Python rule calls in one round share one worke
 
 ## Save a Copy Fails with `TIMEOUT` or `SNAPSHOT_FAILED`
 
-- **`TIMEOUT` during Save a copy** means the service exceeded its 5-second budget. Preserve the destination for [inspection](recovery-and-reliability.html). To copy a large file manually, close the workbook in every application, stop any service using it and copy the `.dhwb` file to a new location.
+- **`TIMEOUT` during Save a copy** means that the disk or the computer was too slow for the [time that the copy may take](recovery-and-reliability.html), or that the workbook changed all the time. The message says which. Preserve the destination for inspection, and try again when the computer is less busy or the edits pause. To copy a file manually, close the workbook in every application, stop any service using it and copy the `.dhwb` file to a new location.
 - `SNAPSHOT_FAILED`: The copy could not be written, most often because the destination file already exists. Choose a new file name.
 
 ## Opening Fails with `OPEN_MODE_CONFLICT`
