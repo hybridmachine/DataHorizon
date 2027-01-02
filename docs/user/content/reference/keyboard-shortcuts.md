@@ -165,8 +165,8 @@ The jump and extend commands are also in **View → Jump to data boundary** and 
 | Action | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Insert a chart from the selection | <kbd>⌥F1</kbd> (or <kbd>fn+⌥F1</kbd>) | <kbd>Alt+F1</kbd> | <kbd>Alt+F1</kbd> |
-| Select next chart | <kbd>⌥⌘C</kbd> | <kbd>Ctrl+Alt+C</kbd> | <kbd>Ctrl+Alt+C</kbd> |
-| Select previous chart | <kbd>⇧⌥⌘C</kbd> | <kbd>Ctrl+Alt+Shift+C</kbd> | <kbd>Ctrl+Alt+Shift+C</kbd> |
+| Select next chart | <kbd>⌥⌘C</kbd> | <kbd>Ctrl+J</kbd> | <kbd>Ctrl+J</kbd> |
+| Select previous chart | <kbd>⇧⌥⌘C</kbd> | <kbd>Ctrl+Shift+J</kbd> | <kbd>Ctrl+Shift+J</kbd> |
 | Open the Chart panel for the selected chart | <kbd>Return</kbd> | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
 | Deselect the chart | <kbd>Esc</kbd> | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 | Move the selected chart 8 px / 1 px | Arrow / <kbd>⌥</kbd> + Arrow | Arrow / <kbd>Alt</kbd> + Arrow | Arrow / <kbd>Alt</kbd> + Arrow |

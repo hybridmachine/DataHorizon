@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Native-plugin automation, separate from physical input/screen-reader acceptance.
+#include "chartlayer.h"
 #include "mainwindow.h"
 #include "pythonworkspace.h"
 #include <QAccessible>
@@ -41,6 +42,16 @@
 #include <memory>
 #include <stdexcept>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN  // The full header makes "interface" a macro.
+#endif
+#include <windows.h>
+#endif
+
 static void require(bool value,const char *message) { if(!value) throw std::runtime_error(message); }
 template<class Test> static void waitFor(Test test,const char *message) {
     QElapsedTimer deadline; deadline.start();
@@ -69,6 +80,77 @@ static bool acceptHistoryPrompt(QWidget *modal) {
     if(!box || !box->objectName().endsWith("HistoryPrompt"))return false;
     box->button(QMessageBox::Yes)->click();return true;
 }
+
+#ifdef Q_OS_WIN
+// Letters that need AltGr, with the real keyboard layouts of Windows and the key messages that it makes of them (#237).
+static QJsonObject altGrScenario(const QString &directory) {
+    const HKL original=GetKeyboardLayout(0);
+    const auto restore=qScopeGuard([&]{ActivateKeyboardLayout(original,0);});
+    const auto use=[](const wchar_t *name) {
+        const HKL layout=LoadKeyboardLayoutW(name,KLF_ACTIVATE);
+        require(layout && ActivateKeyboardLayout(layout,0),"Windows has no such keyboard layout");QTest::qWait(50);
+    };
+    const auto send=[](const QList<std::pair<WORD,bool>> &keys) {
+        QList<INPUT> inputs;
+        for(const auto &[key,down]:keys) {
+            INPUT input{};input.type=INPUT_KEYBOARD;input.ki.wVk=key;input.ki.wScan=WORD(MapVirtualKeyW(key,MAPVK_VK_TO_VSC));
+            input.ki.dwFlags=(key==VK_RMENU?KEYEVENTF_EXTENDEDKEY:0)|(down?0:KEYEVENTF_KEYUP);inputs.append(input);
+        }
+        require(SendInput(UINT(inputs.size()),inputs.data(),sizeof(INPUT))==UINT(inputs.size()),"Windows refused the key presses");QTest::qWait(150);
+    };
+    const auto press=[&](WORD key){send({{key,true},{key,false}});};
+    const auto altGr=[&](WORD key,bool shift=false) {
+        QList<std::pair<WORD,bool>> keys{{VK_RMENU,true},{key,true},{key,false},{VK_RMENU,false}};
+        if(shift){keys.prepend({VK_LSHIFT,true});keys.append({VK_LSHIFT,false});}
+        send(keys);
+    };
+    StartupOptions options;options.automaticWorkbook=false;
+    options.viewStatePath=directory+"/altgr-views.ini";options.recoveryDirectory=directory+"/altgr-recovery";
+    MainWindow window(options);window.resize(900,640);
+    QSignalSpy ready(&window,&MainWindow::serviceReady),opened(&window,&MainWindow::workbookReady);
+    window.show();window.raise();window.activateWindow();
+    waitFor([&]{return ready.count()==1;},"AltGr: service startup failed");
+    window.openBook(directory+"/altgr.dhwb",true);waitFor([&]{return opened.count()==1;},"AltGr: open failed");
+    auto *grid=window.findChild<QTableView *>("grid");auto *layer=window.findChild<ChartLayer *>();auto *model=window.model();
+    auto *next=window.findChild<QAction *>("selectNextChartAction");require(grid && layer && next,"AltGr: controls missing");
+    const auto apply=[&](const QJsonObject &operation,const char *message) {
+        const auto before=opened.count();window.submit(operation);waitFor([&]{return opened.count()>before;},message);
+    };
+    apply({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",5},{"source","1"}},QJsonObject{{"row",2},{"col",5},{"source","2"}}}}},"AltGr: data failed");
+    const QJsonObject values{{"source",QJsonObject{{"kind","range"},{"sheet","Sheet1"},{"ref","E1:E2"}}}};
+    apply({{"action","chart_create"},{"name","One"},{"anchor",QJsonObject{{"row",8},{"col",3}}},{"offset",QJsonObject{{"x",0},{"y",0}}},
+           {"size",QJsonObject{{"width",240},{"height",160}}},{"spec",QJsonObject{{"spec_version",1},{"type","column"},{"series",QJsonArray{QJsonObject{{"values",values}}}}}}},"AltGr: chart failed");
+    waitFor([&]{return next->isEnabled();},"AltGr: the chart never appeared");
+    window.activateWindow();waitFor([&]{return GetForegroundWindow()==reinterpret_cast<HWND>(window.winId());},"AltGr: the window is not in the foreground");
+    const auto editor=[&]{auto *line=qobject_cast<QLineEdit *>(QApplication::focusWidget());return line && grid->isAncestorOf(line)?line:nullptr;};
+    const auto focusCell=[&](int row) {
+        waitFor([&]{model->data(model->index(row,0));return model->sourceReady(model->index(row,0));},"AltGr: the cell never loaded");
+        grid->setCurrentIndex(model->index(row,0));grid->setFocus();
+    };
+
+    // With the old key of the command, AltGr+C of a Polish keyboard selected the chart and typed nothing.
+    use(L"00000415");const auto keys=next->shortcuts();next->setShortcut(QKeySequence("Ctrl+Alt+C"));focusCell(0);altGr('C');
+    const bool oldKeySwallows=!layer->selectedChart().isEmpty() && !editor();
+    if(!layer->selectedChart().isEmpty() || editor())press(VK_ESCAPE);
+    next->setShortcuts(keys);require(layer->selectedChart().isEmpty() && !editor(),"AltGr: the check of the old key left something open");
+
+    QJsonArray typed;int row=0;
+    const auto types=[&](const wchar_t *layout,WORD key,bool shift,const QString &letter) {
+        use(layout);focusCell(row);altGr(key,shift);
+        require(layer->selectedChart().isEmpty(),"AltGr: a letter selected a chart");require(editor(),"AltGr: a letter started no edit in the grid");
+        altGr(key,shift);const auto text=editor()?editor()->text():QStringLiteral("no cell editor");
+        require(text==letter+letter,qPrintable("AltGr: expected "+letter+letter+", found "+text));
+        const auto before=opened.count();press(VK_RETURN);waitFor([&]{return opened.count()>before;},"AltGr: the edit was not stored");
+        waitFor([&]{return model->data(model->index(row,0)).toString()==letter+letter;},"AltGr: the cell has another text");typed.append(letter);++row;
+    };
+    types(L"00000415",'C',false,QString(u"ć"));types(L"00000415",'C',true,QString(u"Ć"));types(L"00000415",'A',false,QString(u"ą"));
+    types(L"00000407",'Q',false,"@");types(L"00000407",'E',false,QString(u"€"));
+    // The new key, with the layout of the first check.
+    use(L"00000415");focusCell(row);send({{VK_LCONTROL,true},{'J',true},{'J',false},{VK_LCONTROL,false}});
+    require(!layer->selectedChart().isEmpty(),"AltGr: Ctrl+J did not select the chart");
+    return {{"old_key_swallows_the_letter",oldKeySwallows},{"typed_in_the_grid_and_its_editor",typed},{"ctrl_j_selects_the_chart",true}};
+}
+#endif
 
 // The storyboard session in the real workspace window, one linear scenario:
 // each step is recorded by name and the first failure stops the run.
@@ -446,6 +528,11 @@ int main(int argc,char **argv) {
         const auto screenshot=reportFile.dir().filePath(reportFile.completeBaseName()+".png");
         require(window.grab().save(screenshot),"Native screenshot failed");
         const auto pythonWorkspace=pythonWorkspaceScenario(temp.path(),reportFile.dir().filePath(reportFile.completeBaseName()+"-python-workspace.png"));
+#ifdef Q_OS_WIN
+        const auto altGr=altGrScenario(temp.path());qInfo().noquote()<<"AltGr:"<<QJsonDocument(altGr).toJson(QJsonDocument::Compact);
+#else
+        const QJsonObject altGr{{"not_run","Only Windows reports AltGr as Ctrl+Alt"}};
+#endif
         QJsonObject report{{"recorded_at_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
             {"os",QSysInfo::prettyProductName()},{"qt",qVersion()},{"platform_plugin",plugin},
             {"device_pixel_ratio",window.devicePixelRatioF()},{"scale_request",qEnvironmentVariable("QT_SCALE_FACTOR","1")},
@@ -455,7 +542,7 @@ int main(int argc,char **argv) {
             {"keyboard_range_tab_and_editor_cancel",true},{"cell_editor_accessible_address",true},
             {"qt_modal_escape_without_mutation",true},{"narrow_window_usable_grid",true},
             {"frozen_header_shared_cache_geometry",true},{"native_wrap_border_and_column_size",true},
-            {"native_hidden_gap_and_recovery_control",true},{"pythonWorkspace",pythonWorkspace},
+            {"native_hidden_gap_and_recovery_control",true},{"pythonWorkspace",pythonWorkspace},{"altgr_letters",altGr},
             {"window_logical_width",window.width()},{"cell_logical_width",cell.width()},
             {"palette_base",grid->palette().color(QPalette::Base).name()},
             {"screenshot",QFileInfo(screenshot).fileName()},

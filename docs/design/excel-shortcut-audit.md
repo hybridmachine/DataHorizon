@@ -23,8 +23,9 @@ The [user reference](../user/content/reference/keyboard-shortcuts.md) lists all 
 ## Rules
 
 1. **Command keys only, where Excel for Mac has two.** Excel for Mac has both `⌘T` and `⌃T` for many commands. DataHorizon uses `⌘`. The `⌃` keys are used where Excel has no `⌘` key.
-2. **No `Ctrl+Alt` outside macOS.** Windows reports AltGr as `Ctrl+Alt`, so such a key can swallow a typed letter. Paste Special and zoom have such keys in Excel. The chart keys
-   `Ctrl+Alt+C` and `Ctrl+Alt+Shift+C` are older, and [issue #237](https://github.com/hybridmachine/DataHorizon/issues/237) covers them.
+2. **No `Ctrl+Alt` outside macOS.** Windows reports AltGr as `Ctrl+Alt`, so such a key can swallow a typed letter. Paste Special and zoom have such keys in Excel.
+   Since [issue #237](https://github.com/hybridmachine/DataHorizon/issues/237) the chart keys are `Ctrl+J` and `Ctrl+Shift+J` there, which Excel does not use. A test looks for `Ctrl+Alt` in the whole main window and the Python workspace.
+   Tables of Qt ignore a letter that arrives with `Ctrl+Alt`. `desktop/altgrletters.h` gives them the letter without these keys on Windows.
 3. **One command for each key.** Qt runs neither command when two enabled ones share a key. A test looks for that in the whole main window.
 4. **Text fields keep their keys.** While a formula is edited, `⌘T`, `F4`, undo and redo act on the text.
 5. **A view is read-only.** While the tab of a view is shown, the keys of the sheet commands do nothing to the sheet behind it.

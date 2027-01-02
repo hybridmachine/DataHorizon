@@ -68,7 +68,7 @@ To stop the helper from opening automatically, clear **Show on function edit** i
 You can insert, select, move, resize, edit, and delete charts from the keyboard:
 
 1. Select the data and press <kbd>Alt+F1</kbd> (<kbd>⌥F1</kbd> on macOS) to insert a chart. The new chart is selected and the **Chart** panel opens.
-2. Press <kbd>Ctrl+Alt+C</kbd> (<kbd>⌥⌘C</kbd>) to select the next chart on the sheet, or <kbd>Ctrl+Alt+Shift+C</kbd> (<kbd>⇧⌥⌘C</kbd>) for the previous one.
+2. Press <kbd>Ctrl+J</kbd> (<kbd>⌥⌘C</kbd>) to select the next chart on the sheet, or <kbd>Ctrl+Shift+J</kbd> (<kbd>⇧⌥⌘C</kbd>) for the previous one.
 3. With a chart selected:
    - Arrow keys move it 8 pixels; add <kbd>Alt</kbd> (<kbd>⌥</kbd>) to move 1 pixel.
    - <kbd>Shift</kbd>+Arrow resizes it; add <kbd>Alt</kbd> (<kbd>⌥</kbd>) for 1-pixel steps.

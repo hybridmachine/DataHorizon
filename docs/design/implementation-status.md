@@ -4,6 +4,21 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 letters that need AltGr on Windows
+
+Windows reports AltGr as `Ctrl+Alt`. Two things went wrong with that (#237):
+
+- **The chart keys took a letter.** With a chart on the sheet, AltGr+C, the Polish "ć", was Select Next Chart. On Windows and Linux the chart keys are now `Ctrl+J` and `Ctrl+Shift+J`. macOS keeps `⌥⌘C` and `⇧⌥⌘C`.
+- **No such letter started an edit in the grid.** Tables of Qt ignore a key that has `Ctrl` or `Alt`, so "ć", and also "@" and "€" of a German keyboard, did nothing until the cell was already being edited.
+  `desktop/altgrletters.h` now gives tables and lists the letter without these keys.
+
+No other command of the main window or the Python workspace uses `Ctrl+Alt` outside macOS. A test looks for that.
+
+**Verification.** `test_excel_shortcuts` sends nine such letters to the grid, the cell editor and a frozen row, with the modifiers that Windows reports. All nine failed before the change.
+`native_acceptance` switches Windows to its Polish and German layouts, presses the keys with `SendInput`, and repeats the fault with the old key.
+
+**Limits.** Dead keys and input methods were not tried. Neither was a physical keyboard.
+
 ## January 2, 2027 Python in the Windows package
 
 The [Windows package](windows-distribution.md) can carry CPython 3.13.18, from the same release as the macOS app (#236). Before, it needed a Python that somebody installed separately.
@@ -103,7 +118,7 @@ Issues #259 and #260. No change to the service or the file format.
 - **New commands for keys.** Go to cell or name, next and previous sheet, start of the sheet, whole rows and columns, insert and delete rows or columns, and a submenu with six number formats. `Shift+F10` opens the menu of a cell.
 - **File → Open Recent** has the five workbooks that were opened or saved last. The paths are in the settings file of the app. A file that is gone is removed with a message. Untitled workbooks are not listed.
 
-**Limits.** Some Excel keys need features that do not exist yet, such as the last used cell, AutoSum and a Paste Special dialog. The chart keys with `Ctrl+Alt` (#237) did not change.
+**Limits.** Some Excel keys need features that do not exist yet, such as the last used cell, AutoSum and a Paste Special dialog. The chart keys with `Ctrl+Alt` changed later (#237).
 
 **Verification**, on macOS with Qt 6.12.0. Two new desktop suites check both lists of keys, that no two commands share a key, the keys with a formula being edited and with a view shown, and the list of recent
 workbooks. All desktop suites passed. In the real app, a sample of the keys and Open Recent were tried through the native menus. Windows, Linux and keyboards that are not US English were not tested.
@@ -2069,8 +2084,7 @@ Not verified:
   tested offscreen on macOS, where Qt's combo box takes no wheel anyway.
 - `Ctrl+Alt+C` (Select Next Chart) is AltGr+C on some Windows keyboard
   layouts (Polish "ć", for one), where typing that letter in the grid may
-  select a chart instead; the shortcut was signed off and needs the owner's
-  decision before a Windows release.
+  select a chart instead. Changed on January 2, 2027 (#237).
 
 ## Charts export — November 15, 2026
 

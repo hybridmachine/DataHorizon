@@ -172,7 +172,8 @@ built as written, with the additions below (the panel's share is in section 5).
   never sent.
 - Decision 2, broken sources: see section 5.
 - Decision 3, shortcuts: Insert → Chart `Alt+F1`, Select Next Chart
-  `Ctrl+Alt+C`, Select Previous Chart `Ctrl+Alt+Shift+C`; on a selected chart
+  `Ctrl+Alt+C`, Select Previous Chart `Ctrl+Alt+Shift+C` (`Ctrl+J` and
+  `Ctrl+Shift+J` outside macOS since #237); on a selected chart
   the arrows move by 8 px, `Alt`+arrows by 1 px, `Shift`+arrows resize the
   right and bottom edges by 8 px, `Shift+Alt`+arrows by 1 px; `Delete` or
   `Backspace` deletes; `Enter` or `Return` opens the panel and focuses Name;

@@ -12,6 +12,7 @@
 #include "formulaeditor.h"
 #include "functionsignature.h"
 #include "functionhelper.h"
+#include "altgrletters.h"
 #include "appsettings.h"
 #include "excelkeys.h"
 #include "textredokeys.h"
@@ -1038,8 +1039,8 @@ void MainWindow::buildUi() {
     m_insertLinkAction=add(insertMenu,tr("Link…"),QKeySequence(QStringLiteral("Ctrl+K")),[this]{insertOrEditHyperlink();});m_insertLinkAction->setObjectName("insertLinkAction");m_insertLinkAction->setIcon(UiIcons::icon(QStringLiteral("relations")));
     m_insertCommentAction=add(insertMenu,tr("Comment"),{},[this]{openCommentsForActiveCell(true);});excelKeys(m_insertCommentAction,ExcelKeys::Command::Comment);m_insertCommentAction->setObjectName("insertCommentAction");m_insertCommentAction->setIcon(UiIcons::icon(QStringLiteral("issues")));
     insertMenu->addSeparator();
-    m_selectNextChartAction=add(insertMenu,tr("Select Next Chart"),QKeySequence(tr("Ctrl+Alt+C")),[this]{m_charts->selectNext(1);});m_selectNextChartAction->setObjectName("selectNextChartAction");
-    m_selectPreviousChartAction=add(insertMenu,tr("Select Previous Chart"),QKeySequence(tr("Ctrl+Alt+Shift+C")),[this]{m_charts->selectNext(-1);});m_selectPreviousChartAction->setObjectName("selectPreviousChartAction");
+    m_selectNextChartAction=excelKeys(add(insertMenu,tr("Select Next Chart"),{},[this]{m_charts->selectNext(1);}),ExcelKeys::Command::NextChart);m_selectNextChartAction->setObjectName("selectNextChartAction");
+    m_selectPreviousChartAction=excelKeys(add(insertMenu,tr("Select Previous Chart"),{},[this]{m_charts->selectNext(-1);}),ExcelKeys::Command::PreviousChart);m_selectPreviousChartAction->setObjectName("selectPreviousChartAction");
     m_painterAction=add(formatMenu,tr("Format painter"),{},[this]{startFormatPainter();},true);m_painterAction->setObjectName("formatPainterAction");m_painterAction->setIcon(UiIcons::icon(QStringLiteral("painter")));m_painterAction->setCheckable(true);m_painterAction->setToolTip(tr("Copy the selected style pattern, then click a destination or drag an exact multiple. Escape cancels."));
     m_painterCancel=new QAction(this);m_painterCancel->setShortcut(QKeySequence(Qt::Key_Escape));m_painterCancel->setShortcutContext(Qt::WidgetWithChildrenShortcut);m_painterCancel->setEnabled(false);addAction(m_painterCancel);connect(m_painterCancel,&QAction::triggered,this,[this]{cancelFormatPainter();m_status->setText(tr("Format painter cancelled"));});
     m_externalPickCancel=new QAction(this);m_externalPickCancel->setObjectName("cancelExternalPickAction");m_externalPickCancel->setShortcut(QKeySequence(Qt::Key_Escape));m_externalPickCancel->setShortcutContext(Qt::WidgetWithChildrenShortcut);m_externalPickCancel->setEnabled(false);addAction(m_externalPickCancel);connect(m_externalPickCancel,&QAction::triggered,this,&MainWindow::cancelExternalReferencePick);
@@ -1247,6 +1248,7 @@ void MainWindow::buildUi() {
     m_address = new QLineEdit("A1", m_formulaBar); m_address->setObjectName("address"); m_address->setAccessibleName(tr("Cell address or name")); m_address->setMaximumWidth(180); m_address->setToolTip(tr("Cell, range or name, for example B2:D20 or Quantities (up to 10,000 cells)"));
     m_address->installEventFilter(this);
     qApp->installEventFilter(new TextRedoKeys(this));
+    qApp->installEventFilter(new AltGrLetters(this));
     auto *fxButton = new QToolButton(m_formulaBar);
     fxButton->setObjectName("formulaFxButton");
     fxButton->setToolTip(tr("Formula functions…"));

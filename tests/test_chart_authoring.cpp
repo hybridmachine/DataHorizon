@@ -3,6 +3,7 @@
 #include "chartpanel.h"
 #include "servicepaths.h"
 #include "chartspec.h"
+#include "excelkeys.h"
 #include "formulaeditor.h"
 #include "mainwindow.h"
 #include <QAccessible>
@@ -707,8 +708,8 @@ private slots:
         QCOMPARE(actions[2]->objectName(),QString("insertLinkAction"));QCOMPARE(actions[2]->text(),QString("Link…"));QCOMPARE(actions[2]->shortcut(),QKeySequence("Ctrl+K"));
         QCOMPARE(actions[3]->objectName(),QString("insertCommentAction"));QCOMPARE(actions[3]->text(),QString("Comment"));QCOMPARE(actions[3]->shortcut(),QKeySequence("Shift+F2"));
         QVERIFY(actions[4]->isSeparator());
-        QCOMPARE(actions[5]->objectName(),QString("selectNextChartAction"));QCOMPARE(actions[5]->text(),QString("Select Next Chart"));QCOMPARE(actions[5]->shortcut(),QKeySequence("Ctrl+Alt+C"));
-        QCOMPARE(actions[6]->objectName(),QString("selectPreviousChartAction"));QCOMPARE(actions[6]->text(),QString("Select Previous Chart"));QCOMPARE(actions[6]->shortcut(),QKeySequence("Ctrl+Alt+Shift+C"));
+        QCOMPARE(actions[5]->objectName(),QString("selectNextChartAction"));QCOMPARE(actions[5]->text(),QString("Select Next Chart"));QCOMPARE(actions[5]->shortcuts(),ExcelKeys::keys(ExcelKeys::Command::NextChart));
+        QCOMPARE(actions[6]->objectName(),QString("selectPreviousChartAction"));QCOMPARE(actions[6]->text(),QString("Select Previous Chart"));QCOMPARE(actions[6]->shortcuts(),ExcelKeys::keys(ExcelKeys::Command::PreviousChart));
         // A workbook with no charts: Chart works, the Select commands do not.
         QVERIFY(actions[1]->isEnabled());QVERIFY(!actions[5]->isEnabled());QVERIFY(!actions[6]->isEnabled());
         QVERIFY(addChart(window,opened,"One",2,4));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
@@ -2554,7 +2555,7 @@ private slots:
         // View-only commands stay.
         for(const char *name:{"copyAction","findAction","refreshStoredDataAction"})QVERIFY2(action(name)->isEnabled(),name);
         // Shortcuts of disabled commands do nothing.
-        QTest::keyClick(window.focusWidget(),Qt::Key_C,Qt::ControlModifier|Qt::AltModifier);QCOMPARE(layer->selectedChart(),id);QVERIFY(window.chartPickActive());
+        QTest::keySequence(window.focusWidget(),ExcelKeys::keys(ExcelKeys::Command::NextChart)[0]);QCOMPARE(layer->selectedChart(),id);QVERIFY(window.chartPickActive());
         QTest::keyClick(window.focusWidget(),Qt::Key_Escape);QVERIFY(!window.chartPickActive());
         for(const auto &name:blocked)QVERIFY2(action(qPrintable(name))->isEnabled(),qPrintable(name));
         // Starting a cell edit cancels the pick and puts the field back.

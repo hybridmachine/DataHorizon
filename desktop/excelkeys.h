@@ -18,7 +18,7 @@ enum class Command {
     General, Number, Time, Date, Currency, Percentage, Scientific,
     AutoFilter, Comment, NameManager, InsertFunction, TracePrecedents, TraceDependents,
     AddSheet, NextSheet, PreviousSheet, InsertCells, DeleteCells, HideRows, HideColumns, ShowRows, ShowColumns,
-    SelectRow, SelectColumn, GoToStart, ExtendToStart, CommandPalette, CommandBand, PythonWorkspace,
+    SelectRow, SelectColumn, GoToStart, ExtendToStart, CommandPalette, CommandBand, PythonWorkspace, NextChart, PreviousChart,
     Count
 };
 
@@ -90,6 +90,9 @@ inline QList<QKeySequence> keys(Command command, bool mac = Mac) {
     case Command::CommandPalette: return either({"Ctrl+Shift+P"}, {"Ctrl+Shift+P", "Alt+Q"});
     case Command::CommandBand: return either({"Ctrl+Shift+R", "Ctrl+Alt+R"}, {"Ctrl+Shift+R", "Ctrl+F1"});
     case Command::PythonWorkspace: return both({"Alt+F11", "Alt+F8"});
+    // Excel has no keys for these, and uses Ctrl+J for nothing.
+    case Command::NextChart: return either({"Ctrl+Alt+C"}, {"Ctrl+J"});
+    case Command::PreviousChart: return either({"Ctrl+Alt+Shift+C"}, {"Ctrl+Shift+J"});
     case Command::Count: break;
     }
     return {};

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The keys that DataHorizon shares with Excel (desktop/excelkeys.h), pressed in a window with a real service.
 // docs/design/excel-shortcut-audit.md has the comparison with Excel.
+#include "altgrletters.h"
 #include "excelkeys.h"
 #include "formulaeditor.h"
 #include "functionhelper.h"
@@ -59,6 +60,11 @@ private slots:
     }
     void noTwoCommandsOfTheWindowShareAKey() {
         Bench bench;OK(bench.start(false));QHash<QKeySequence,QAction *> owner;
+        // No key with Ctrl+Alt outside macOS, in the window and in the Python workspace: it can be a letter (#237).
+        const auto letter=[](const QKeySequence &key){for(int i=0;i<key.count();++i)if((key[uint(i)].keyboardModifiers()&(Qt::ControlModifier|Qt::AltModifier))==(Qt::ControlModifier|Qt::AltModifier))return !ExcelKeys::Mac;return false;};
+        bench.trigger("pythonWorkspaceAction");QVERIFY(QTest::qWaitFor([&]{return bench.window->findChild<QMainWindow *>("pythonWorkspace")!=nullptr;},Wait));
+        for(const auto *found:bench.window->findChildren<QAction *>())for(const auto &key:found->shortcuts())QVERIFY2(!letter(key),qPrintable(found->text()+": "+key.toString()));
+        for(const auto *found:bench.window->findChildren<QShortcut *>())for(const auto &key:found->keys())QVERIFY2(!letter(key),qPrintable(found->objectName()+": "+key.toString()));
         for(auto *found:bench.window->findChildren<QAction *>()) {
             // The Escape and Enter actions are on only during a pick, and never together. The tab of a view has its own keys.
             // The Python workspace is a window of its own. A menu is one too, but belongs to the window that shows it.
@@ -73,6 +79,36 @@ private slots:
         for(const auto &[key,name]:{std::pair{"Ctrl+R","fillRightAction"},std::pair{"F5","refreshStoredDataAction"},std::pair{"Ctrl+T","insertTableAction"}}) {
             const auto *found=owner.value(QKeySequence(QLatin1String(key)));QVERIFY2(found && found==action(bench,name),qPrintable(QString("%1 belongs to %2").arg(QLatin1String(key),found?found->objectName():QString("nothing"))));
         }
+    }
+
+    // ---- Letters that need AltGr ----
+    // Windows reports AltGr as Ctrl+Alt, and the key as the letter that it makes.
+    void altGrTypesLetters_data() {
+        QTest::addColumn<int>("key");QTest::addColumn<Qt::KeyboardModifiers>("modifiers");QTest::addColumn<QString>("text");
+        const Qt::KeyboardModifiers altGr=Qt::ControlModifier|Qt::AltModifier;
+        for(const auto &[name,text,shift]:{std::tuple{"Polish a",u"ą",false},{"Polish c",u"ć",false},{"Polish C",u"Ć",true},{"Polish e",u"ę",false},{"German at",u"@",false},{"German euro",u"€",false},
+                                           {"German backslash",u"\\",false},{"German bracket",u"[",false},{"Spanish tilde",u"~",false}}) {
+            const auto letter=QString(text);QTest::newRow(name)<<int(letter.toUpper()[0].unicode())<<(shift?altGr|Qt::ShiftModifier:altGr)<<letter;
+        }
+    }
+    void altGrTypesLetters() {
+        QFETCH(int,key);QFETCH(Qt::KeyboardModifiers,modifiers);QFETCH(QString,text);
+        // On other systems the app leaves these keys alone. This filter does there what the app does on Windows.
+        AltGrLetters windows(nullptr,true);if(!AltGrLetters::Windows)qApp->installEventFilter(&windows);
+        const auto type=[&](QWidget *widget){QTest::sendKeyEvent(QTest::Click,widget,Qt::Key(key),text,modifiers);};
+        Bench bench;OK(bench.start(false));OK(bench.edit(cellsEdit({{"old"}})));
+        // In the grid, the letter starts an edit that replaces the cell, like any other letter.
+        bench.select(1,1,1,1);grid(bench)->setFocus();
+        // Ctrl+Alt with a key that makes no letter is no letter.
+        QTest::sendKeyEvent(QTest::Click,grid(bench),Qt::Key(key),QString(),modifiers);QCOMPARE(QApplication::focusWidget(),grid(bench));
+        type(grid(bench));
+        auto *editor=qobject_cast<QLineEdit *>(QApplication::focusWidget());QVERIFY2(editor && editor!=bench.window->findChild<QLineEdit *>("source"),"no edit was started");QCOMPARE(editor->text(),text);
+        type(editor);QCOMPARE(editor->text(),text+text);
+        auto before=bench.ready->count();QTest::keyClick(editor,Qt::Key_Return);OK(bench.committed(before));QCOMPARE(bench.source(1,1),text+text);
+        // A frozen row is a table of its own.
+        bench.trigger("freezeTopRowAction");auto *top=bench.window->findChild<QTableView *>("frozenTopRow");QVERIFY(top && top->isVisible());
+        bench.select(1,1,1,1);top->setFocus();type(top);editor=qobject_cast<QLineEdit *>(QApplication::focusWidget());QVERIFY2(editor && editor->text()==text,"no edit was started in the frozen row");
+        before=bench.ready->count();QTest::keyClick(editor,Qt::Key_Return);OK(bench.committed(before));QCOMPARE(bench.source(1,1),text);
     }
 
     // ---- On a sheet ----

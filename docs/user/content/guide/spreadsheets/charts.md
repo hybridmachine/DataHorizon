@@ -39,7 +39,7 @@ The **Grouping** list in the Chart panel is available only for Column, Bar, and 
 
 ## Working with Charts on the Sheet
 
-- **Select:** Click a chart, or cycle through charts with **Insert → Select Next Chart** (<kbd>Ctrl+Alt+C</kbd>) and **Insert → Select Previous Chart** (<kbd>Ctrl+Alt+Shift+C</kbd>); a chart outside the visible area is scrolled into view. Click the grid or press <kbd>Esc</kbd> to deselect.
+- **Select:** Click a chart, or cycle through charts with **Insert → Select Next Chart** (<kbd>Ctrl+J</kbd>, or <kbd>⌥⌘C</kbd> on macOS) and **Insert → Select Previous Chart** (<kbd>Ctrl+Shift+J</kbd>, or <kbd>⇧⌥⌘C</kbd>); a chart outside the visible area is scrolled into view. Click the grid or press <kbd>Esc</kbd> to deselect.
 - **Move:** Drag the chart, or press the arrow keys to move it 8 px at a time (hold <kbd>Alt</kbd> for 1 px steps).
 - **Resize:** Drag one of the eight handles, or press <kbd>Shift</kbd> + arrow keys. Charts can be from `64 × 48` px to `4096 × 4096` px.
 - **Context menu:** Right-click a selected chart (or press <kbd>Shift+F10</kbd>) for **Edit Chart**, **Bring to Front**, **Send to Back**, and **Delete**. You can also press <kbd>Delete</kbd> or <kbd>Backspace</kbd> to delete the selected chart.
