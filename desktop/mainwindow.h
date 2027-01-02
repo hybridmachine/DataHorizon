@@ -406,6 +406,7 @@ private:
     void pollLargeStructure(const QString &operationId, int attempts = 3);
     void reconcile();
     void saveCopy(bool firstSave = false);
+    void cancelCopy();
     void save(bool copy);
     void copy(bool cut = false);
     void paste(bool valuesOnly = false, bool formatsOnly = false);
@@ -649,6 +650,8 @@ private:
     QMessageBox *m_largeStructureReview = nullptr;
     QPointer<QMessageBox> m_mergeDiscardReview;
     QPushButton *m_cancelStructure = nullptr;
+    QPushButton *m_cancelCopy = nullptr;
+    QString m_copyId; // The copy that Save a copy waits for
     bool m_largeStructurePending = false;
     // The operation as it was last sent. The answer to a question is the same operation with one more field.
     QJsonObject m_operation;

@@ -4148,8 +4148,8 @@ private slots:
         }
     }
     static void saveDraftAs(MainWindow &window,const QString &destination,
-                            const std::function<void()> &duringPicker={}) {
-        auto *save=window.findChild<QAction *>("saveAction"); QVERIFY(save);
+                            const std::function<void()> &duringPicker={},const char *action="saveAction") {
+        auto *save=window.findChild<QAction *>(action); QVERIFY(save);
         QTimer picker,deadline;
         connect(&picker,&QTimer::timeout,&window,[&] {
             auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
@@ -4166,6 +4166,30 @@ private slots:
         });
         picker.start(10); deadline.start(5000);
         save->trigger();
+    }
+    void saveACopyCanBeCancelled() {
+        QTemporaryDir temp;const auto path=temp.filePath("large.dhwb"),destination=temp.filePath("copy.dhwb");
+        StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();
+        QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(path,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        auto *cancel=window.findChild<QPushButton *>("cancelCopy");QVERIFY(cancel);
+        auto *status=window.findChild<QLabel *>("storageStatus");auto *exportAction=window.findChild<QAction *>("exportAction");
+        // Another program holds the workbook, so the copy cannot finish.
+        QProcess other;QByteArray said;connect(&other,&QProcess::readyReadStandardOutput,&other,[&]{said+=other.readAllStandardOutput();});
+        other.start(resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON")).python,{"-c",
+            "import sqlite3,sys\ndb=sqlite3.connect(sys.argv[1],isolation_level=None,timeout=10)\ndb.execute('BEGIN EXCLUSIVE')\nprint('held',flush=True)\nsys.stdin.read()",path});
+        QTRY_VERIFY_WITH_TIMEOUT(said.contains("held"),15000);
+        saveDraftAs(window,destination,{},"saveCopyAction");
+        QVERIFY(!exportAction->isEnabled());QVERIFY(cancel->isHidden()); // Short copies do not show the button.
+        QTRY_VERIFY_WITH_TIMEOUT(cancel->isVisible() && cancel->isEnabled(),5000);QVERIFY(QFileInfo::exists(destination));
+        cancel->click();QVERIFY(!cancel->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(cancel->isHidden(),10000);
+        QVERIFY2(status->text().contains("Copy cancelled"),qPrintable(status->text()));QVERIFY(!QFileInfo::exists(destination));QVERIFY(exportAction->isEnabled());
+        QVERIFY(!window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("copy.dhwb"));
+        other.closeWriteChannel();QVERIFY(other.waitForFinished(10000));
+        // The same name can be used at once.
+        saveDraftAs(window,destination,{},"saveCopyAction");QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("Native copy stored"),10000);
+        QVERIFY(QFileInfo::exists(destination));QCOMPARE(opened.count(),1);
     }
     void firstSaveRequiresAcknowledgementForTheChosenNativeCopy_data() {
         QTest::addColumn<QString>("fault");

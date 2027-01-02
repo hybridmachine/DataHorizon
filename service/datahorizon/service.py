@@ -539,7 +539,8 @@ def openapi():
                 "header":{"type":"boolean","default":False,"description":"Keep the first CSV record as Text, including typed columns; do not skip it"},
                 "delimiter":{"type":"string","minLength":1,"maxLength":1,"default":",","description":"Cannot be a quote, NUL, CR or LF"}},
             "example":{"csv":"ID,Value\n00123,7"}},
-        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"New server-local destination. " + destination_rules}},"example":{"path":"/tmp/copy.dhwb"}},
+        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"New server-local destination. " + destination_rules},
+            "operation_id":{"type":"string","minLength":1,"maxLength":100,"description":"A new ID that lets `/operations/{operation}/cancel` stop this copy. The unfinished file is then removed. A copy has no receipt"}},"example":{"path":"/tmp/copy.dhwb"}},
         "InspectionRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"Existing native workbook on the service host, opened read-only."}},"example":{"path":"/tmp/example.dhwb"}},
         "SnapshotResult":{"type":"object","required":["path","outcome"],"properties":{
             "path":{"type":"string","description":"Absolute path of the new native copy on the service host"},
@@ -1674,15 +1675,20 @@ class Service(ThreadingHTTPServer):
         if method == "POST" and suffix == ["snapshot"]:
             require(isinstance(body.get("path"), str) and body["path"] and "\x00" not in body["path"],
                     "INVALID_PATH", "A native copy destination path is required")
-            try: return book.snapshot(body["path"], cancel_event=cancel)
+            operation = body.get("operation_id")
+            try:
+                with self._cancellable_copy(book, operation) as discard:
+                    return book.snapshot(body["path"], cancel_event=cancel, discard_event=discard)
             except (EngineError,OSError,sqlite3.Error) as error:
+                removed=isinstance(error,EngineError) and error.body.pop("destination_removed",False)
                 if not isinstance(error,EngineError):
                     error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
-                elif error.body["code"] == "CANCELLED" and self._stopping:
+                elif error.body["code"] == "CANCELLED" and self._stopping and not removed:
                     error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
-                elif error.body["code"] == "CANCELLED":
+                elif error.body["code"] == "CANCELLED" and cancel.is_set() and not removed:
                     error=EngineError("NOT_FOUND","Workbook handle was released during the copy. Preserve any destination for inspection",404)
-                error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=True)
+                error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=not removed)
+                if operation is not None: error.body["operation_id"]=operation
                 raise error
         if method == "GET" and suffix == ["calculation", "status"]:
             with book.lock:
@@ -1817,6 +1823,24 @@ class Service(ThreadingHTTPServer):
                         except OSError:
                             print("Applied import stage could not be released:", file=sys.stderr)
                             traceback.print_exc(file=sys.stderr)
+
+    @contextmanager
+    def _cancellable_copy(self, book, operation):
+        """Let ``/operations/{operation}/cancel`` stop a copy that was given an ID. It keeps no receipt."""
+        if operation is None:
+            yield None
+            return
+        require(isinstance(operation, str) and 0 < len(operation) <= 100, "OPERATION_ID", "operation_id must have 1 to 100 characters")
+        key = book, operation
+        event = threading.Event()
+        with self.registry_lock:
+            require(key not in self.active_operations, "OPERATION_RUNNING", "An operation with this ID is active", 409)
+            self.active_operations[key] = event
+        try:
+            yield event
+        finally:
+            with self.registry_lock:
+                self.active_operations.pop(key, None)
 
     def _cancel_operation(self,book,operation):
         with self.registry_lock:event=self.active_operations.get((book,operation))

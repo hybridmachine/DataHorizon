@@ -59,8 +59,11 @@ with LocalService() as client:
     print(report["sqlite_integrity"], report["inputs"]["complete"])
 ```
 
-The copy result contains `path` and `outcome`. A snapshot has no operation
-ID. If the SDK raises `SnapshotOutcomeUnknown`, preserve the file and use
+The copy result contains `path` and `outcome`. A snapshot has no receipt. To
+stop a long copy from another thread, give it an ID with
+`book.snapshot(path, operation_id="…")` and call `book.cancel_operation("…")`.
+`CANCELLED` then means that the unfinished file was removed, unless
+`destination_requires_inspection` is true. If the SDK raises `SnapshotOutcomeUnknown`, preserve the file and use
 `client.inspect_native(error.body["destination"])` to check it. Inspection
 checks storage and a bounded set of inputs. Verify that the copy contains
 the expected data before relying on it.

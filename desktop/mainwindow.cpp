@@ -1836,6 +1836,15 @@ void MainWindow::buildUi() {
         m_status->setText(tr("Requesting cancellation of the large structural edit…"));
         cancelPendingOperation(m_pendingId);
     });
+    m_cancelCopy=new QPushButton(tr("Cancel copy"),this);
+    m_cancelCopy->setObjectName("cancelCopy");
+    statusBar()->addPermanentWidget(m_cancelCopy);
+    m_cancelCopy->hide();
+    connect(m_cancelCopy,&QPushButton::clicked,this,[this]{
+        m_cancelCopy->setEnabled(false);
+        m_status->setText(tr("Cancelling the copy…"));
+        cancelCopy();
+    });
     m_summary=new QLabel(this);m_summary->setObjectName("selectionSummary");m_summary->setAccessibleName(tr("Selection summary"));m_summary->setTextFormat(Qt::PlainText);
     m_summary->setMinimumWidth(0);m_summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     GridChrome::setPillTone(m_summary, GridChrome::PillTone::Neutral);
@@ -7462,7 +7471,18 @@ void MainWindow::saveCopy(bool firstSave) {
     }
     if (!path.endsWith(".dhwb", Qt::CaseInsensitive)) path += ".dhwb";
     setBusy(true, "Creating consistent native snapshot…");
-    m_client->requestInSession(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
+    const auto copyId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_copyId=copyId;
+    QTimer::singleShot(1000,this,[this,copyId]{ // Most copies are done by then.
+        if(m_copyId==copyId){m_cancelCopy->setEnabled(true);m_cancelCopy->show();}
+    });
+    m_client->requestInSession(sourceHandle+"/snapshot", {{"path", path},{"operation_id",copyId}}, [this, path, firstSave](QJsonObject result, QString error) {
+        m_copyId.clear();
+        m_cancelCopy->hide();
+        if(result["code"].toString()=="CANCELLED" && result["destination_requires_inspection"]==QJsonValue(false)) {
+            setBusy(false, tr("Copy cancelled • The workbook is unchanged"));
+            return;
+        }
         const QFileInfo chosen(path), reported(result["path"].toString());
         if (!error.isEmpty() || result["outcome"].toString()!="committed" || !reported.isAbsolute()
             || !chosen.isFile() || chosen.isSymLink() || reported!=chosen) {
@@ -7475,6 +7495,19 @@ void MainWindow::saveCopy(bool firstSave) {
         setBusy(false, tr("Native copy stored"));
         if (firstSave) openBook(path); else rememberWorkbook(path);
     }, true, 930000); // The service stops its copy after 900 seconds at the latest.
+}
+
+void MainWindow::cancelCopy() {
+    const auto copyId=m_copyId;
+    if(copyId.isEmpty())return;
+    m_client->request(base()+"/operations/"+copyId+"/cancel",{},[this,copyId](QJsonObject result,QString error){
+        if(m_copyId!=copyId)return; // The copy itself reports how it ended.
+        if(!error.isEmpty()){
+            m_cancelCopy->setEnabled(true);
+            issue(tr("The copy could not be cancelled: %1").arg(error));
+        } else if(!result["cancel_requested"].toBool())
+            QTimer::singleShot(100,this,[this,copyId]{if(m_copyId==copyId)cancelCopy();}); // The service has not started it yet.
+    });
 }
 
 void MainWindow::save(bool copy) {

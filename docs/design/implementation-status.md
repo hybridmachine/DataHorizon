@@ -57,7 +57,9 @@ A worker that ended without a result now says so, with its exit code or signal. 
 | An edit that starts 0.1 s after the copy | 0.55 to 0.57 s | 0.013 to 0.014 s |
 | The copy and its checks, with that edit | 0.64 to 0.66 s | 0.80 to 0.87 s, because it starts again |
 
-**Limits.** The desktop shows no progress and has no Cancel for the copy, and its window stays busy until the copy is complete. A slow disk was simulated in the tests, not measured.
+- **The copy can be cancelled.** After one second the desktop shows **Cancel copy** in the status bar. The request has an optional `operation_id` for this, which the existing route `/operations/{operation}/cancel` stops. Only then is the unfinished file removed, and only if it is still the file that the copy made. After an error, a closed workbook or a stopped service it stays, as before.
+
+**Limits.** The desktop shows no progress for the copy, and its window stays busy until the copy is complete or cancelled. The CLI has no way to cancel one. A slow disk was simulated in the tests, not measured.
 
 **Verification**, on Linux with Python 3.13.18. New tests edit, write from another program, close the workbook, and keep changing it during a copy. They also copy a workbook with a WAL file and one whose last writer was killed. They passed with Python 3.11 for Windows under Wine 9 too.
 The whole service suite, 3,838 tests, passed. Two tests that measure speed missed their limit while four suites and a build ran at the same time, and passed alone. Of the desktop, the 43 tests about copying, saving and closing passed. macOS was not tried yet.

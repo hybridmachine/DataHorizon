@@ -446,8 +446,10 @@ class WorkbookClient:
             body["preview"] = preview
         return self.client.request(self.base + "/range", body)
 
-    def snapshot(self, destination):
-        """Save a consistent native copy at a new service-local path. The handle stays on the source."""
+    def snapshot(self, destination, *, operation_id=None):
+        """Save a consistent native copy at a new service-local path. The handle stays on the source.
+
+        With an ``operation_id``, another thread can stop the copy with ``cancel_operation(operation_id)``."""
         self._ensure_open()
         if self.pending_operation:
             if self._refresh_receipt is not None:
@@ -459,7 +461,8 @@ class WorkbookClient:
         path = str(native_path(name, create=True))
         path.encode("utf-8")
         try:
-            result = self.client.request(self.base + "/snapshot", {"path": path}, timeout=SAVE_SECONDS)
+            body = {"path": path} if operation_id is None else {"path": path, "operation_id": operation_id}
+            result = self.client.request(self.base + "/snapshot", body, timeout=SAVE_SECONDS)
         except APIError as error:
             if error.body.get("outcome") == "unknown" and "copy_outcome" not in error.body:
                 raise SnapshotOutcomeUnknown(path) from error

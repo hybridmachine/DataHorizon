@@ -168,7 +168,7 @@ class SaveCopyTests(unittest.TestCase):
                 private_copy.copy_pages(source, target, version, lambda: None, keep=keep)
                 self.assertEqual((target.execute('PRAGMA synchronous').fetchone()[0], target.execute('PRAGMA journal_mode').fetchone()[0]), expected)
 
-    def service_copy(self, during):
+    def service_copy(self, during, **extra):
         """Ask a service for a copy and call ``during(service, handle)`` in the middle of it. Return its answer or its error."""
         with Service() as service:
             handle = service.dispatch('POST', '/v1/open', dict(path=str(self.path)))['id']
@@ -182,7 +182,7 @@ class SaveCopyTests(unittest.TestCase):
 
             def ask():
                 try:
-                    answer.append(service.dispatch('POST', f'/v1/workbooks/{handle}/snapshot', dict(path=str(self.copy))))
+                    answer.append(service.dispatch('POST', f'/v1/workbooks/{handle}/snapshot', dict(path=str(self.copy), **extra)))
                 except EngineError as error:
                     answer.append(error)
             with steps(hook):
@@ -225,6 +225,88 @@ class SaveCopyTests(unittest.TestCase):
         with self.assertRaises(EngineError):
             self.cells(self.copy)
         self.assertEqual(self.cells(self.path), ['first', 'first'])
+
+    def test_cancelling_removes_the_unfinished_copy(self):
+        self.book.close()
+        seen = []
+
+        def during(service, handle, go_on):
+            at = f'/v1/workbooks/{handle}'
+            self.assertTrue(self.copy.exists())
+            seen.append(service.dispatch('POST', at + '/operations/another/cancel', {})['cancel_requested'])
+            with self.assertRaises(EngineError) as error:
+                service.dispatch('POST', at + '/snapshot', dict(path=str(self.root / 'other.dhwb'), operation_id='copy 1'))
+            seen.append(error.exception.body['code'])
+            seen.append(service.dispatch('POST', at + '/operations/copy%201/cancel', {})['cancel_requested'])
+        error = self.service_copy(during, operation_id='copy 1')
+        self.assertEqual(seen, [False, 'OPERATION_RUNNING', True])
+        self.assertIsInstance(error, EngineError)
+        self.assertEqual((error.status, error.body['code'], error.body['message']), (409, 'CANCELLED', 'The copy was cancelled'))
+        self.assertEqual((error.body['copy_outcome'], error.body['destination_requires_inspection'], error.body['operation_id']),
+                         ('incomplete', False, 'copy 1'))
+        self.assertEqual([path.name for path in self.root.iterdir()], ['book.dhwb'])
+        self.assertEqual(self.cells(self.path), ['first', 'first'])
+        # The name is free again, and so is the ID.
+        self.assertEqual(self.service_copy(lambda *_: None, operation_id='copy 1')['outcome'], 'committed')
+        self.assertEqual(self.cells(self.copy), ['first', 'first'])
+
+    def test_cancelling_leaves_a_file_that_replaced_the_copy(self):
+        self.book.close()
+        mine = self.root / 'mine.txt'
+        mine.write_text('mine')
+
+        def during(service, handle, go_on):
+            try:
+                mine.replace(self.copy)
+            except PermissionError:
+                self.skipTest('Windows does not replace an open file')
+            service.dispatch('POST', f'/v1/workbooks/{handle}/operations/copy/cancel', {})
+        error = self.service_copy(during, operation_id='copy')
+        self.assertEqual((error.body['code'], error.body['destination_requires_inspection']), ('CANCELLED', True))
+        self.assertEqual(self.copy.read_text(), 'mine')
+
+    def test_stopping_the_service_keeps_the_unfinished_copy(self):
+        self.book.close()
+
+        def during(service, handle, go_on):
+            threading.Timer(.3, go_on.set).start()
+            service.server_close()
+        error = self.service_copy(during, operation_id='copy')
+        self.assertEqual((error.body['code'], error.body['destination_requires_inspection']), ('SERVICE_STOPPING', True))
+        self.assertTrue(self.copy.exists())
+
+    def test_the_id_of_a_copy_has_to_be_valid(self):
+        self.book.close()
+        with Service() as service:
+            at = '/v1/workbooks/' + service.dispatch('POST', '/v1/open', dict(path=str(self.path)))['id']
+            for wrong in ('', 'x' * 101, 3, ['copy']):
+                with self.subTest(wrong=wrong), self.assertRaises(EngineError) as error:
+                    service.dispatch('POST', at + '/snapshot', dict(path=str(self.copy), operation_id=wrong))
+                self.assertEqual(error.exception.body['code'], 'OPERATION_ID')
+            self.assertFalse(self.copy.exists())
+            service.server_close()
+
+    def test_the_sdk_cancels_from_another_thread(self):
+        with client_module.LocalService() as client, client.open(self.path) as book:
+            answer, stop = [], threading.Event()
+
+            def copies():
+                number = 0
+                while not stop.is_set():
+                    number += 1
+                    try:
+                        book.snapshot(self.root / f'{number}.dhwb', operation_id='copy')
+                    except client_module.APIError as error:
+                        answer.append(error.body['code'])
+                        return
+            thread = threading.Thread(target=copies)
+            thread.start()
+            until = time.monotonic() + 20
+            while thread.is_alive() and time.monotonic() < until:
+                book.cancel_operation('copy')
+            stop.set()
+            thread.join(20)
+        self.assertEqual(answer, ['CANCELLED'])
 
 
 if __name__ == '__main__':

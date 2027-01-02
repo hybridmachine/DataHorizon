@@ -451,6 +451,31 @@ def _verify_destination(path, identity):
     require((current.st_dev,current.st_ino)==identity,"FILE_CHANGED","The native workbook path was replaced; reopen the intended file",409)
 
 
+@contextmanager
+def _discarding(path, identity, keep_event):
+    """Remove the file that ``_reserve_destination`` made when the work on it is cancelled, unless ``keep_event`` is set."""
+    try:
+        yield
+    except EngineError as error:
+        if error.body["code"]=="CANCELLED" and not (keep_event is not None and keep_event.is_set()):
+            try:
+                _verify_destination(path,identity)
+                path.unlink()
+                error.body["destination_removed"] = True
+            except (EngineError,OSError):
+                pass  # It is not our file any more, or somebody uses it. The error names it.
+        raise
+
+
+class _AnyEvent:
+    """Is set when one of its events is set."""
+    def __init__(self, *events):
+        self.events = [event for event in events if event is not None]
+
+    def is_set(self):
+        return any(event.is_set() for event in self.events)
+
+
 def integer(value, lower, upper, name):
     require(type(value) is int and lower <= value <= upper,
             "INVALID_ARGUMENT", f"{name} must be an integer from {lower} to {upper}")
@@ -5646,11 +5671,12 @@ class Workbook(CellReader):
                 else:
                     self._calculators.clear()
 
-    def snapshot(self, path, *, cancel_event=None):
+    def snapshot(self, path, *, cancel_event=None, discard_event=None):
         """Save a checked copy at a new path, while others can go on editing.
 
         The copy starts again when anything is written meanwhile. After SAVE_TRIES the workbook is held for a last, short try, so
-        that a workbook that changes all the time can be saved too."""
+        that a workbook that changes all the time can be saved too. Both events stop the copy. ``discard_event`` says that nobody
+        wants it any more: then the unfinished file is removed. After ``cancel_event`` it stays."""
         from . import private_copy
         from .calculation_wait import _consumer_lock
 
@@ -5661,48 +5687,50 @@ class Workbook(CellReader):
         started = time.monotonic()
         deadline = started+min(private_copy.copy_limit(size),private_copy.SAVE_SECONDS)
         tries = 1
+        stop = _AnyEvent(cancel_event,discard_event)
 
         def check():
-            require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
+            require(not stop.is_set(),"CANCELLED","The copy was cancelled",409)
             if time.monotonic()>deadline:
                 raise private_copy.copy_timeout(size,time.monotonic()-started,1)
 
         check()
         identity = _reserve_destination(destination)
-        target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)
-        try:
-            _verify_destination(destination,identity)
-            while tries<=SAVE_TRIES:
-                try:
-                    self._copy_unlocked(target,check,cancel_event)
-                    break
-                except private_copy.Moved:
-                    tries += 1
-            else:
-                with _consumer_lock(self,cancel_event):
-                    deadline = max(deadline,time.monotonic()+SNAPSHOT_SECONDS)
-                    held = time.monotonic()+SNAPSHOT_SECONDS
-
-                    def progress(*_):
-                        check()
-                        require(time.monotonic()<=held,"TIMEOUT",
-                                f"The workbook changed {SAVE_TRIES} times while DataHorizon copied it. Try again when the edits pause",409)
-
-                    self.db.backup(target,pages=private_copy.COPY_PAGES,progress=progress,sleep=0.01)
-            _verify_destination(destination,identity)
+        with _discarding(destination,identity,cancel_event):
+            target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)
             try:
-                with sql_deadline(target,deadline,cancel_event=cancel_event):
-                    self.validate(target,deadline=deadline)
-                    check_integrity(target,deadline)
-            except EngineError as error:
-                if error.body["code"]=="TIMEOUT":
-                    raise private_copy.copy_timeout(size,time.monotonic()-started,1) from error
-                raise
-            self.verify_file()
-            _verify_destination(destination,identity)
-        finally:
-            target.close()
-        check()
+                _verify_destination(destination,identity)
+                while tries<=SAVE_TRIES:
+                    try:
+                        self._copy_unlocked(target,check,stop)
+                        break
+                    except private_copy.Moved:
+                        tries += 1
+                else:
+                    with _consumer_lock(self,stop):
+                        deadline = max(deadline,time.monotonic()+SNAPSHOT_SECONDS)
+                        held = time.monotonic()+SNAPSHOT_SECONDS
+
+                        def progress(*_):
+                            check()
+                            require(time.monotonic()<=held,"TIMEOUT",
+                                    f"The workbook changed {SAVE_TRIES} times while DataHorizon copied it. Try again when the edits pause",409)
+
+                        self.db.backup(target,pages=private_copy.COPY_PAGES,progress=progress,sleep=0.01)
+                _verify_destination(destination,identity)
+                try:
+                    with sql_deadline(target,deadline,cancel_event=stop):
+                        self.validate(target,deadline=deadline)
+                        check_integrity(target,deadline)
+                except EngineError as error:
+                    if error.body["code"]=="TIMEOUT":
+                        raise private_copy.copy_timeout(size,time.monotonic()-started,1) from error
+                    raise
+                self.verify_file()
+                _verify_destination(destination,identity)
+            finally:
+                target.close()
+            check()
         return {"path": str(destination), "outcome": "committed"}
 
     def _copy_unlocked(self, target, check, cancel_event):
