@@ -227,14 +227,19 @@ class CalculationApiContractTests(unittest.TestCase):
             # Now simulate a blocked worker so the next fresh read times out.
             release = threading.Event()
             blocked = threading.Event()
-            orig_evaluate = calculation_worker.evaluate_rectangle
 
-            def slow_eval(*args, **kwargs):
-                blocked.set()
-                release.wait(timeout=5.0)
-                return orig_evaluate(*args, **kwargs)
+            def slow(evaluate):
+                def slow_eval(*args, **kwargs):
+                    blocked.set()
+                    release.wait(timeout=5.0)
+                    return evaluate(*args, **kwargs)
+                return slow_eval
 
-            with mock.patch.object(calculation_worker, "evaluate_rectangle", side_effect=slow_eval):
+            # The ordinary pass over the workbook can reach the new formula before the wait puts it first.
+            with (
+                mock.patch.object(calculation_worker, "evaluate_rectangle", side_effect=slow(calculation_worker.evaluate_rectangle)),
+                mock.patch.object(calculation_worker, "evaluate_page", side_effect=slow(calculation_worker.evaluate_page)),
+            ):
                 try:
                     book.mutate({
                         "action": "edit",
