@@ -21,8 +21,10 @@ from .formula import FormulaError
 from .temporal import Temporal,utc_clock
 from .csv_import import preview_csv,ENCODINGS,COLUMN_TYPES
 from .conversion import PROFILES
+from .private_copy import busy
 
 MAX_RESULT_BYTES = 64 * 1024 * 1024
+PROGRESS_SECONDS = .25
 
 JOURNAL='''CREATE TABLE meta(singleton INTEGER PRIMARY KEY,payload TEXT NOT NULL);
 CREATE TABLE cells(seq INTEGER PRIMARY KEY,row INTEGER,col INTEGER,payload TEXT NOT NULL,UNIQUE(row,col));
@@ -32,7 +34,7 @@ CREATE TABLE results(seq INTEGER PRIMARY KEY,payload TEXT NOT NULL,k0r,k0v,k1r,k
 
 class OperationJobs:
     def __init__(self,book):
-        self.book=book;self.root=book.path.parent/('.'+book.path.name+'.dhjobs');self.lock=threading.RLock();self.active={};self.stopping=False
+        self.book=book;self.root=book.path.parent/('.'+book.path.name+'.dhjobs');self.lock=threading.RLock();self.active={};self.known={};self.stopping=False
 
     def path(self,identifier):
         require(isinstance(identifier,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',identifier),'INVALID_JOB','Job ID needs 1–64 ASCII letters/digits/_/-')
@@ -140,7 +142,17 @@ class OperationJobs:
 
     def view(self,identifier,offset=0,limit=100):
         integer(offset,0,100000,'offset');integer(limit,1,256,'limit')
-        with self.lock:active=identifier in self.active
+        with self.lock:active=identifier in self.active;known=self.known.get(identifier)
+        try:result=self.described(identifier,active,offset,limit)
+        except sqlite3.OperationalError as error:
+            # A job that saves to a slow disk locks its journal. It still runs, so its last answer holds.
+            if known is None or not busy(error):raise
+            return dict(known)
+        with self.lock:
+            if identifier in self.active and result['status'] in ('running','staging'):self.known[identifier]=dict(result)
+        return result
+
+    def described(self,identifier,active,offset,limit):
         with self.journal(identifier) as (db,meta):
             result={k:v for k,v in meta.items() if k not in ('options','fingerprint','identity')}
             if not active and (meta['status']=='running' or (meta['status']=='staging' and 'source_path' in meta['options'])):result['status']='interrupted'
@@ -172,8 +184,11 @@ class OperationJobs:
                         body=error.body if isinstance(error,EngineError) else dict(code='JOB_FAILED',message=str(error),outcome='rejected')
                         meta.update(status='cancelled' if body.get('code')=='CANCELLED' else 'failed',phase='Stopped; inspect batch receipts',error=body);self.save(db,meta)
                 finally:
-                    with self.lock:self.active.pop(identifier,None)
-            thread=threading.Thread(target=run,name='DataHorizonOperationJob',daemon=True);self.active[identifier]=(cancel,thread);thread.start()
+                    with self.lock:self.active.pop(identifier,None);self.known.pop(identifier,None)
+            thread=threading.Thread(target=run,name='DataHorizonOperationJob',daemon=True);self.active[identifier]=(cancel,thread)
+            try:self.view(identifier)  # Keeps this answer for a moment at which the journal is locked.
+            except (EngineError,sqlite3.Error):pass
+            thread.start()
 
     @staticmethod
     def checkpoint(cancel,deadline):
@@ -310,11 +325,16 @@ class OperationJobs:
             field='display'
         needs_values=(meta['action']=='list') or (field=='display')
         destination=self.root/(identifier+'.snapshot-'+uuid.uuid4().hex+'.dhwb')
-        deadline=time.monotonic()+60;matches=processed=size=0;clock=datetime.fromisoformat(meta['clock'])
+        deadline=time.monotonic()+60;matches=processed=size=0;clock=datetime.fromisoformat(meta['clock']);saved=time.monotonic()
 
         def _run_read(source,db,meta,*,session_snap=None,unserved_snap=frozenset(),use_main_store=False,worker_idle=False):
             nonlocal size,matches,processed
             with db:db.execute('DELETE FROM results')
+            def progress():
+                # Nobody can read the journal during a commit, which waits for the disk. Leave time between two of them.
+                nonlocal saved
+                if time.monotonic()-saved<PROGRESS_SECONDS:return
+                meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit();saved=time.monotonic()
             def make_calc():
                 if use_main_store:
                     return SnapshotStoredCalculator(
@@ -357,8 +377,7 @@ class OperationJobs:
                             sp_eff=find_style_idx.effective(srow,scol,{})[0] if find_style_idx is not None else {}
                             stext=sval.code if isinstance(sval,FormulaError) else display(sval,sp_eff)
                             if options['needle'] in stext:add(dict(row=srow,col=scol,text=stext[:256]))
-                            if processed%256==0:
-                                meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
+                            if processed%256==0:progress()
                     for row,col,raw,kind,style in source.range_cells(meta['sheet'],range(r1,r2+1),c1,c2,deadline):
                         _emit_spills_before((row,col))
                         if sp_idx<len(spilled_iter) and spilled_iter[sp_idx][0]==(row,col):
@@ -375,8 +394,7 @@ class OperationJobs:
                                 text=display(calc.cell(meta['sheet'],row,col),cell_eff)
                             except FormulaError as error:text=error.code
                         if options['needle'] in text:add(dict(row=row,col=col,text=text[:256]))
-                        if processed%256==0:
-                            meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
+                        if processed%256==0:progress()
                     _emit_spills_before(None)
             else:
                 from .geometry import check_list_sort
@@ -397,7 +415,7 @@ class OperationJobs:
                         for row in result['rows']:
                             self.checkpoint(cancel, deadline)
                             add(dict(row=row), (source._list_value(meta['sheet'], row, key['col'], calc) for key in keys))
-                    processed+=scope['r2']-start+1;meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
+                    processed+=scope['r2']-start+1;progress()
             order=','.join('k'+str(index)+suffix+(' DESC' if key.get('descending',False) else ' ASC') for index,key in enumerate(keys) for suffix in ('r','v'))
             if order:
                 with sql_deadline(db,deadline,cancel_event=cancel):db.execute('CREATE INDEX IF NOT EXISTS result_order ON results('+order+',seq)')
@@ -419,7 +437,10 @@ class OperationJobs:
     def cancel(self,identifier,request=None):
         with self.lock:
             if request is not None and 'execution_id' in request:
-                with self.journal(identifier) as (_,meta):require(isinstance(request['execution_id'],str) and re.fullmatch('[0-9a-f]{32}',request['execution_id']) and request['execution_id']==meta.get('execution_id'),'STALE_PLAN','Job execution identity changed; inspect again',409)
+                meta=self.known.get(identifier)  # The identity of a running job does not change, and its journal can be locked.
+                if meta is None:
+                    with self.journal(identifier) as (_,meta):pass
+                require(isinstance(request['execution_id'],str) and re.fullmatch('[0-9a-f]{32}',request['execution_id']) and request['execution_id']==meta.get('execution_id'),'STALE_PLAN','Job execution identity changed; inspect again',409)
             if identifier in self.active:self.active[identifier][0].set()
             else:
                 with self.journal(identifier) as (db,meta),db:

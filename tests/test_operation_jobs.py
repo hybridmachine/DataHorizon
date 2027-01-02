@@ -27,7 +27,7 @@ class OperationJobTests(unittest.TestCase):
         job=self.create(**kw);self.jobs.append(job['job_id'],[dict(row=i+1,col=1,source=str(i+1)) for i in range(count)]);return self.jobs.seal(job['job_id'])
     def start(self,job,resume=False):return self.jobs.start(job['job_id'],dict(plan_digest=job['plan_digest'],expected_state=self.book.state()),resume)
     def terminal(self,job,stage=False):
-        deadline=time.monotonic()+8
+        deadline=time.monotonic()+60  # A slow disk can need seconds.
         while job['status'] in (('running','staging') if stage else ('running',)) and time.monotonic()<deadline:
             time.sleep(.01);job=self.jobs.view(job['job_id'])
         self.assertNotIn(job['status'],('running','staging'));return job
@@ -199,6 +199,58 @@ class OperationJobTests(unittest.TestCase):
         stale=self.jobs.view(job['job_id']);self.assertEqual(stale['status'],'stale');self.assertNotIn('results',stale);self.jobs.release(job['job_id'])
         job=self.create(action='find',r2=11000,needle='10999');job=self.terminal(self.start(job));self.assertEqual(job['results'],[dict(row=2,col=1,text='10999')])
 
+    def test_a_running_job_answers_while_its_journal_is_locked(self):
+        self.book.mutate(dict(action="edit", operation_id="rows", expected_state=self.book.state(),
+                              cells=[dict(row=row, col=1, source=str(row)) for row in range(1, 1001)]))
+        reached, go_on, real = threading.Event(), threading.Event(), Workbook.range_cells
+
+        def cells(source, *args):
+            reached.set()
+            self.assertTrue(go_on.wait(30))
+            return real(source, *args)
+        with patch.object(Workbook, "range_cells", cells):
+            job = self.start(self.create(action="find", r2=1000, needle="1000"))
+            identifier, path = job["job_id"], self.jobs.path(job["job_id"])
+            try:
+                self.assertTrue(reached.wait(30))
+                with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                    db.execute("BEGIN EXCLUSIVE")  # Like a save that waits for a slow disk.
+                    view = self.jobs.view(identifier)
+                    self.assertEqual((view["status"], view["execution_id"]), ("running", job["execution_id"]))
+                    with self.assertRaises(EngineError) as error:
+                        self.jobs.cancel(identifier, dict(execution_id="0" * 32))
+                    self.assertEqual(error.exception.body["code"], "STALE_PLAN")
+                    self.assertFalse(self.jobs.active[identifier][0].is_set())
+                    self.assertEqual(self.jobs.cancel(identifier, dict(execution_id=job["execution_id"]))["status"], "running")
+                    db.execute("ROLLBACK")
+            finally:
+                go_on.set()
+            self.assertEqual(self.terminal(self.jobs.view(identifier))["status"], "cancelled")
+            self.settled(identifier)
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):  # A job that has ended is only in its journal.
+                self.jobs.view(identifier)
+        self.assertEqual(self.jobs.known, {})
+
+    def test_a_read_job_saves_its_progress_by_time_and_not_by_rows(self):
+        self.book.mutate(dict(action="edit", operation_id="rows", expected_state=self.book.state(),
+                              cells=[dict(row=row, col=1, source=str(row)) for row in range(1, 5001)]))
+        for options in (dict(action="find", needle="5000"), dict(action="list", sort=[dict(col=1)])):
+            for seconds in (0, 3600):
+                with self.subTest(options=options, seconds=seconds):
+                    saved, real = [], self.jobs.save
+                    with patch("datahorizon.operation_jobs.PROGRESS_SECONDS", seconds), \
+                            patch.object(self.jobs, "save", lambda db, meta: (saved.append(meta["processed"]), real(db, meta))):
+                        job = self.terminal(self.start(self.create(r2=5000, **options)))
+                        self.settled(job["job_id"])
+                    self.assertEqual((job["status"], job["processed"]), ("completed", 5000))
+                    if seconds:
+                        self.assertEqual([number for number in saved if number], [5000])
+                    else:
+                        self.assertGreater(len(set(saved)), 4)
+                    self.jobs.release(job["job_id"])
+
     def test_sorted_pages_match_ordinary_list_for_mixed_types_filters_and_stable_ties(self):
         values = [
             ("", "null"), ("#N/A", "error"), ("TRUE", "boolean"), ("str", "text"),
@@ -319,7 +371,7 @@ class OperationJobTests(unittest.TestCase):
 
     def test_find_no_output_scan_observes_cancellation(self):
         sheet=self.book.sheet('Sheet1')
-        self.book.db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,2,'unrelated')",[(sheet,r) for r in range(1,1001)])
+        self.book.db.execute('BEGIN');self.book.db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,2,'unrelated')",[(sheet,r) for r in range(1,1001)]);self.book.db.commit()
         job=self.create(action='find',r2=1000,needle='absent');identifier=job['job_id'];original=Workbook.range_cells
         def cancelled(source,*args):
             if source.readonly:

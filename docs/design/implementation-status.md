@@ -4,6 +4,17 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 jobs on a slow disk
+
+A slow disk was the cause of most failures in the full runs on Windows. So the service tests were also run on Linux with a wait of 30 ms added to every flush to the disk. This showed two cases where a job could not be asked for its status although it went on:
+
+- **Another program writes to the workbook for more than a second.** The status of a running query, calculation or chart job failed with `database is locked`. These jobs now answer without the workbook. A job that is done still reports the lock, because nobody can tell at that moment whether its result is current.
+- **A find or list job saves its own progress.** It did so after every 256 rows or 1,000 cells, and nobody can read its journal during a save. With a slow disk a search was locked almost all the time. It now saves at most every quarter of a second, and while the journal is locked, a running operation job gives its last known status. A search in 11,000 rows took 0.45 s instead of 5.7 s with the added wait, and 0.09 s instead of 0.17 s without it.
+
+As its code is written, the desktop stops asking after one such error, and does not close a workbook whose job gave it.
+
+**Limits.** The status of a running job can be a few moments old. Another service that has the same workbook open still gets the error while the journal is locked. One check of the speed of edits, 100 ms for an edit of a table, fails with the added wait, because an edit itself waits for the disk several times.
+
 ## January 2, 2027 new workbooks on a slow disk
 
 In a full run on Windows, one new and empty workbook could not be created: "Operation exceeded its time budget". Creating a file made seven transactions, one for nearly every table, and waited for the disk 28 times. All tables are now made in one transaction, with 4 waits. A computer that stops in between no longer leaves a file with only some of the tables. On a Linux container a new workbook takes 4 ms instead of 8 ms.
@@ -26,6 +37,8 @@ Only the description was wrong. Requests and answers did not change.
 **Verification.** All 3,844 service tests ran on Linux with these packages. One failed, because of the changed SQLite in that Python, and passed with another. The first [full run](https://github.com/hybridmachine/DataHorizon/actions/runs/53248137286) with the new jobs took 73 minutes. macOS and Linux were done after 45 and 34 minutes, and the Windows desktop job, now the longest, after 72. The service tests needed 12 to 61 minutes on each Windows machine. The run found one failure of DataHorizon, the [new workbook on a slow disk](#january-2-2027-new-workbooks-on-a-slow-disk), a desktop test on macOS with a race of its own, and a report whose expected time limits did not know the split desktop suite. All three are corrected.
 
 The [next full run](https://github.com/hybridmachine/DataHorizon/actions/runs/53261176111) had these corrections and took 71 minutes. Everything passed on macOS and Linux, and all service tests on Windows. One desktop test failed on Windows: the new test for cancelling a copy expected the file of the copy one second after the request. It waits for the file now. The delay did not appear again with Windows Python under Wine or in the desktop on Linux, where the file is there after less than 0.2 seconds, so its cause is not proven.
+
+The [third run](https://github.com/hybridmachine/DataHorizon/actions/runs/53270140970) passed on macOS and Linux and in the Windows desktop job. Two Windows service parts failed in three tests, all because of a slow disk. They are [corrected](#january-2-2027-jobs-on-a-slow-disk). The [fourth run](https://github.com/hybridmachine/DataHorizon/actions/runs/53280115465), of commit `38944e9`, passed all 18 jobs in 65 minutes: desktop, service with Python 3.13 and 3.11, and native capture on macOS, Linux and Windows. The correction of operation jobs came after it.
 
 ## January 2, 2027 programs of a stopped Python worker
 
