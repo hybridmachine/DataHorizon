@@ -41,6 +41,24 @@ class RuntimeStagingTests(unittest.TestCase):
                 self.assertFalse((root / 'escape').exists())
                 self.assertFalse((root / 'runtime').exists())
 
+    def test_a_windows_runtime_keeps_the_sqlite_of_its_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive, manifest = self.runtime_archive(root, 'python.exe', 'DLLs/sqlite3.dll', platform='windows-x64', included_sqlite_version='3.53.1')
+            with mock.patch.object(staging, 'build_sqlite', side_effect=AssertionError('nothing is built for Windows')):
+                staging.stage(archive, root / 'runtime', manifest)
+            self.assertTrue((root / 'runtime/python.exe').is_file())
+            self.assertEqual((root / 'runtime/DATAHORIZON-RUNTIME.json').read_bytes(), manifest.read_bytes())
+            self.assertFalse(list((root / 'runtime').rglob('sitecustomize.py')))
+
+    def test_an_archive_of_another_platform_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive, manifest = self.runtime_archive(root, platform='windows-x64')
+            with self.assertRaisesRegex(ValueError, 'python.exe'):
+                staging.stage(archive, root / 'runtime', manifest)
+            self.assertFalse((root / 'runtime').exists())
+
     def runtime_archive(self, root, *names, **metadata):
         archive = root / 'archive.tar.gz'
         with tarfile.open(archive, 'w:gz') as output:

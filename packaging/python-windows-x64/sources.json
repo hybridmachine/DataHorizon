@@ -1,0 +1,125 @@
+[
+  {
+    "module": "cpython",
+    "version": "3.13.18",
+    "sha256": "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68",
+    "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz"
+  },
+  {
+    "module": "python-build-standalone",
+    "version": "20261026",
+    "commit": "fa506e0858ac9f2cc5b289c137b888a2aa24d1ee",
+    "url": "https://github.com/astral-sh/python-build-standalone/tree/fa506e0858ac9f2cc5b289c137b888a2aa24d1ee"
+  },
+  {
+    "module": "bzip2",
+    "version": "1.0.8",
+    "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+    "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+    "libraries": [
+      "bz2"
+    ]
+  },
+  {
+    "module": "expat",
+    "version": "2.9.0",
+    "sha256": "1e6371862cc31999b368c3b89b49994f0677e1bab5f1b2b85ae3741f5d803051",
+    "url": "https://github.com/libexpat/libexpat/releases/download/R_2_9_0/expat-2.9.0.tar.xz",
+    "libraries": [
+      "expat"
+    ]
+  },
+  {
+    "module": "mpdecimal",
+    "version": "4.0.0",
+    "sha256": "942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c",
+    "url": "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.0.tar.gz",
+    "libraries": [
+      "mpdec"
+    ]
+  },
+  {
+    "module": "xz",
+    "version": "5.8.4",
+    "sha256": "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9",
+    "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+    "libraries": [
+      "lzma"
+    ]
+  },
+  {
+    "module": "libffi",
+    "version": "3.4.2",
+    "commit": "16fad4855b3d8c03b5910e405ff3a04395b39a98",
+    "url": "https://github.com/python/cpython-source-deps/tree/16fad4855b3d8c03b5910e405ff3a04395b39a98",
+    "libraries": [
+      "libffi-8"
+    ]
+  },
+  {
+    "module": "openssl",
+    "version": "3.5.9",
+    "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+    "libraries": [
+      "libcrypto-3-x64",
+      "libssl-3-x64",
+      "libcrypto-1_1-x64",
+      "libssl-1_1-x64"
+    ]
+  },
+  {
+    "module": "sqlite",
+    "version": "3.53.1",
+    "sha256": "83e6b2020a034e9a7ad4a72feea59e1ad52f162e09cbd26735a3ffb98359fc4f",
+    "url": "https://www.sqlite.org/2026/sqlite-autoconf-3530100.tar.gz",
+    "libraries": [
+      "sqlite3"
+    ]
+  },
+  {
+    "module": "zlib",
+    "version": "1.3.2",
+    "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+    "url": "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz",
+    "libraries": [
+      "z"
+    ]
+  },
+  {
+    "module": "zlib",
+    "version": "1.3.1",
+    "commit": "4dc98e1909830e2bdc2a9cc2236e3c5d5037335b",
+    "url": "https://github.com/python/cpython-source-deps/tree/4dc98e1909830e2bdc2a9cc2236e3c5d5037335b",
+    "libraries": [
+      "zlib1"
+    ]
+  },
+  {
+    "module": "tcl",
+    "version": "8.6.15",
+    "commit": "275286594fd3e162af29e8c0ba4e365d3d1f7775",
+    "url": "https://github.com/python/cpython-source-deps/tree/275286594fd3e162af29e8c0ba4e365d3d1f7775",
+    "libraries": [
+      "tcl86t"
+    ]
+  },
+  {
+    "module": "tk",
+    "version": "8.6.15",
+    "commit": "a526badcf885e4986e13e68695398a0bb64d5ea1",
+    "url": "https://github.com/python/cpython-source-deps/tree/a526badcf885e4986e13e68695398a0bb64d5ea1",
+    "libraries": [
+      "tk86t"
+    ]
+  },
+  {
+    "module": "tix",
+    "version": "8.4.3.6",
+    "sha256": "f7b21d115867a41ae5fd7c635a4c234d3ca25126c3661eb36028c6e25601f85e",
+    "url": "https://github.com/python/cpython-source-deps/archive/tix-8.4.3.6.tar.gz",
+    "libraries": [
+      "tix"
+    ]
+  }
+]

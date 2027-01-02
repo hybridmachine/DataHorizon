@@ -10,7 +10,8 @@ import tempfile
 
 from build_sqlite import build as build_sqlite
 
-START_FILE = Path(__file__).resolve().parents[1] / 'packaging/sqlite/sitecustomize.py'
+PACKAGING = Path(__file__).resolve().parents[1] / 'packaging'
+START_FILE = PACKAGING / 'sqlite/sitecustomize.py'
 
 
 def stage(archive, destination, manifest, sqlite=None, cpython=None):
@@ -22,7 +23,8 @@ def stage(archive, destination, manifest, sqlite=None, cpython=None):
     destination = Path(destination).resolve()
     if destination.exists():
         raise ValueError('Runtime destination already exists; use a new staging directory')
-    version = metadata.get('sqlite_version')
+    interpreter = 'python.exe' if metadata.get('platform') == 'windows-x64' else 'bin/python3'
+    version = metadata.get('sqlite_version')  # Only for a runtime that gets another SQLite than the one of its archive.
     if version and not (sqlite and cpython):
         raise ValueError(f'The pinned runtime needs SQLite {version}. Give the source archives of SQLite and CPython')
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -33,8 +35,8 @@ def stage(archive, destination, manifest, sqlite=None, cpython=None):
                     raise ValueError('Unexpected runtime archive root')
             source.extractall(temp, filter='data')
         runtime = Path(temp) / 'python'
-        if not (runtime / 'bin/python3').is_file():
-            raise ValueError('Runtime archive has no Python interpreter')
+        if not (runtime / interpreter).is_file():
+            raise ValueError(f'Runtime archive has no Python interpreter {interpreter}')
         for item in runtime.rglob('*'):
             if item.is_symlink() and not item.resolve().is_relative_to(runtime):
                 raise ValueError('Runtime symlink escapes its installation')
@@ -59,6 +61,8 @@ if __name__ == '__main__':
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--sqlite', type=Path, help='SQLite amalgamation archive, pinned in packaging/sqlite')
     parser.add_argument('--cpython', type=Path, help='CPython source archive, pinned in packaging/sqlite')
-    parser.add_argument('--manifest', type=Path, default=Path(__file__).resolve().parents[1] / 'packaging/runtime-macos-arm64.json')
+    parser.add_argument('--platform', choices=('macos-arm64', 'windows-x64'), default='macos-arm64', help='The pinned runtime to stage')
+    parser.add_argument('--manifest', type=Path, help='Another manifest than the pinned one of the platform')
     args = parser.parse_args()
-    print(json.dumps(stage(args.archive, args.destination, args.manifest, args.sqlite, args.cpython), indent=2))
+    manifest = args.manifest or PACKAGING / f'runtime-{args.platform}.json'
+    print(json.dumps(stage(args.archive, args.destination, manifest, args.sqlite, args.cpython), indent=2))

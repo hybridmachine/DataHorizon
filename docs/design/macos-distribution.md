@@ -68,8 +68,8 @@ and compile options are pinned in `packaging/sqlite/macos-arm64.json`.
   new checksum, before it signs the app that seals both files.
 
 Any other interpreter keeps its own SQLite. That is so for everyone who
-runs from source, and for the Windows and Linux packages until they have a bundled
-Python.
+runs from source, and for the Linux package until it has a bundled Python. The
+[Windows package](windows-distribution.md) has one, with SQLite 3.53.1.
 
 SQLite 3.55 has the same Python API and features as 3.53.1, with these differences.
 The limit of 100 on the depth of an expression now also counts nested subqueries and

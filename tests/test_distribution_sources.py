@@ -27,6 +27,27 @@ class DistributionSourceTests(unittest.TestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, self.root / name)
 
+    def test_the_windows_runtime_has_its_sources_and_licenses(self):
+        def read(name):
+            return json.loads((ROOT / 'packaging' / name).read_text(encoding='utf-8'))
+        runtime, entries, build = read('runtime-windows-x64.json'), read('python-windows-x64/sources.json'), read('python-windows-x64/PYTHON.json')
+        self.assertEqual((build['target_triple'], build['python_version']), ('x86_64-pc-windows-msvc', runtime['python_version']))
+        self.assertIn('/' + runtime['release'] + '/', runtime['url'])
+        versions = {entry['module']: entry['version'] for entry in entries}
+        self.assertEqual((versions['cpython'], versions['python-build-standalone'], versions['sqlite']),
+                         (runtime['python_version'], runtime['release'], runtime['included_sqlite_version']))
+        # Without this key, datahorizon.sqlite_runtime accepts the SQLite of the archive.
+        self.assertNotIn('sqlite_version', runtime)
+        for entry in entries:
+            with self.subTest(module=entry['module'], version=entry['version']):
+                self.assertTrue(entry['url'].startswith('https://'))
+                self.assertRegex(entry.get('sha256', ''), '^[0-9a-f]{64}$') if 'sha256' in entry else self.assertIn(entry['commit'], entry['url'])
+        variants = [variant for found in build['build_info']['extensions'].values() for variant in found]
+        linked = {link['name'] for variant in variants for link in variant.get('links') or () if not link.get('system')}
+        self.assertEqual(linked - {name for entry in entries for name in entry.get('libraries', ())}, set())
+        for path in {build['license_path'], *(path for variant in variants for path in variant.get('license_paths') or ())}:
+            self.assertTrue((ROOT / 'packaging/python' / path).is_file(), path)
+
     def change(self, name, edit):
         path = self.root / name
         value = json.loads(path.read_text(encoding='utf-8'))
