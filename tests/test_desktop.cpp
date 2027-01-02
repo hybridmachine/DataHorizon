@@ -2121,9 +2121,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
         const auto handle=model->workbook(), sheet=model->sheet(), state=model->state();
         if(pendingRead=="metadata") {
+            proxy.holdMetadata=true; // First: the window can notice the change by itself, and is then busy when Refresh is chosen.
             owner.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","independent change"}}}}});
             QTRY_COMPARE_WITH_TIMEOUT(ownerOpened.count(),3,10000);
-            proxy.holdMetadata=true;
             QAction *refresh=nullptr; for(auto *action:window.findChildren<QAction *>()) if(action->text()=="Refresh stored data") refresh=action;
             QVERIFY(refresh); refresh->trigger(); QTRY_VERIFY_WITH_TIMEOUT(proxy.metadataReply.socket,3000);
             QVERIFY(proxy.metadataReply.result["state"].toString()!=state);
