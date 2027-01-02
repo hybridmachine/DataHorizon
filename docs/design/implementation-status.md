@@ -47,6 +47,7 @@ No other command of the main window or the Python workspace uses `Ctrl+Alt` outs
 
 **Verification.** `test_excel_shortcuts` sends nine such letters to the grid, the cell editor and a frozen row, with the modifiers that Windows reports. All nine failed before the change.
 `native_acceptance` switches Windows to its Polish and German layouts, presses the keys with `SendInput`, and repeats the fault with the old key.
+It [passed on Windows Server 2022](https://github.com/hybridmachine/DataHorizon/actions/runs/53244428448) at both screen scales: with the old key AltGr+C selected the chart and typed nothing. With the new keys "ć", "Ć", "ą", "@" and "€" reached the grid and the cell editor, and `Ctrl+J` selected the chart.
 
 **Limits.** Dead keys and input methods were not tried. Neither was a physical keyboard.
 
