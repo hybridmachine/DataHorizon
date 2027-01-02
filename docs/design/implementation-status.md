@@ -59,6 +59,8 @@ A worker that ended without a result now says so, with its exit code or signal. 
 
 - **The copy can be cancelled.** After one second the desktop shows **Cancel copy** in the status bar. The request has an optional `operation_id` for this, which the existing route `/operations/{operation}/cancel` stops. Only then is the unfinished file removed, and only if it is still the file that the copy made. After an error, a closed workbook or a stopped service it stays, as before.
 
+- **At most two copies run at once in one service**, as for uploads and downloads. Each one holds one of the 16 request slots, now for up to 15 minutes instead of 5 seconds. Another one gets `COPY_BUSY`.
+
 **Limits.** The desktop shows no progress for the copy, and its window stays busy until the copy is complete or cancelled. The CLI has no way to cancel one. A slow disk was simulated in the tests, not measured.
 
 **Verification**, on Linux with Python 3.13.18. New tests edit, write from another program, close the workbook, and keep changing it during a copy. They also copy a workbook with a WAL file and one whose last writer was killed. They passed with Python 3.11 for Windows under Wine 9 too.

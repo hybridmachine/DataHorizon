@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from datahorizon import client as client_module, engine, private_copy
+from datahorizon import client as client_module, engine, private_copy, service as service_module
 from datahorizon.engine import EngineError, Workbook
 from datahorizon.service import Service
 
@@ -274,6 +274,43 @@ class SaveCopyTests(unittest.TestCase):
         error = self.service_copy(during, operation_id='copy')
         self.assertEqual((error.body['code'], error.body['destination_requires_inspection']), ('SERVICE_STOPPING', True))
         self.assertTrue(self.copy.exists())
+
+    def test_only_a_few_copies_run_at_once_and_others_still_work(self):
+        self.book.close()
+        reached, go_on, answers = threading.Semaphore(0), threading.Event(), []
+        seen = threading.local()
+
+        def hook(number):
+            if not getattr(seen, 'copy', False):
+                seen.copy = True
+                reached.release()
+                go_on.wait(20)
+        with Service() as service, steps(hook):
+            at = '/v1/workbooks/' + service.dispatch('POST', '/v1/open', dict(path=str(self.path)))['id']
+
+            def ask(name):
+                answers.append(service.dispatch('POST', at + '/snapshot', dict(path=str(self.root / name)))['outcome'])
+            threads = [threading.Thread(target=ask, args=(f'{number}.dhwb',)) for number in range(service_module.MAX_COPIES)]
+            for thread in threads:
+                thread.start()
+            try:
+                for _ in threads:
+                    self.assertTrue(reached.acquire(timeout=10))
+                with self.assertRaises(EngineError) as error:
+                    service.dispatch('POST', at + '/snapshot', dict(path=str(self.copy), operation_id='one too many'))
+                self.assertEqual((error.exception.status, error.exception.body['code']), (409, 'COPY_BUSY'))
+                self.assertNotIn('destination_requires_inspection', error.exception.body)
+                self.assertFalse(self.copy.exists())
+                self.assertEqual(service.dispatch('POST', at + '/range', dict(sheet='Sheet1', r1=1, c1=1, r2=1, c2=1))['cells'][0]['value'], 'first')
+            finally:
+                go_on.set()
+                for thread in threads:
+                    thread.join(20)
+            self.assertEqual(answers, ['committed'] * service_module.MAX_COPIES)
+            ask('copy.dhwb')
+            self.assertEqual(service.dispatch('GET', '/v1/capabilities', {})['max_concurrent_copies'], service_module.MAX_COPIES)
+            service.server_close()
+        self.assertEqual(self.cells(self.copy), ['first', 'first'])
 
     def test_the_id_of_a_copy_has_to_be_valid(self):
         self.book.close()

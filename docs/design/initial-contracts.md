@@ -100,7 +100,10 @@ send its own `operation_id`, so that
 the copy. Nothing is recorded under this ID. The error is then
 `CANCELLED`, and `destination_requires_inspection` is false when the
 unfinished file was removed. This is the only case in which the service
-removes it, and only while it is still the file that it created. The SDK
+removes it, and only while it is still the file that it created. At most
+two copies are in progress at once in one service, because each one holds
+a request slot until it is complete. Another one gets HTTP 409
+`COPY_BUSY` before a destination is reserved. The SDK
 requires any unresolved write on its handle to be reconciled first.
 If it loses the response or cannot match it to the destination, the
 SDK raises `SnapshotOutcomeUnknown`. The CLI reports

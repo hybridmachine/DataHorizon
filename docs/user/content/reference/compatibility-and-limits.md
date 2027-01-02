@@ -53,6 +53,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | `max_upload_bytes` | 48 MiB | Largest uploaded XLSX/ODS file |
 | `max_import_cells` / `max_export_cells` | 1,000,000 | Cells in one whole-workbook import or export |
 | `max_open_workbooks` / `max_open_handles` | 8 / 128 | Workbooks and handles one service keeps open |
+| `max_concurrent_copies` | 2 | Native copies (**Save a copy**) in progress at once in one service |
 | `max_merges_per_sheet` / `max_merges_per_workbook` | 10,000 / 65,536 | Merged ranges |
 | `max_frozen_rows` / `max_frozen_columns` | 64 / 26 | Frozen panes |
 

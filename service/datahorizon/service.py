@@ -109,6 +109,8 @@ LARGE_PREPARATION_SECONDS = 300
 PACKAGE_INPUTS = ("file_base64","upload_id","source_path")
 CAPABILITIES.update(import_source_path=True,large_preparation_job_seconds=LARGE_PREPARATION_SECONDS)
 MAX_DOWNLOADS, DOWNLOAD_SECONDS, DOWNLOAD_CHUNK = 2, 300, 64*1024
+MAX_COPIES = 2  # Native copies at a time in this service. Each one holds a request slot until it is complete.
+CAPABILITIES.update(max_concurrent_copies=MAX_COPIES)
 EXPORT_JOB_SECONDS = 300
 EXPORT_JOB = "xlsx_export"  # the PreparationJobs kind of a large XLSX export
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -971,8 +973,9 @@ def openapi():
             response='SnapshotResult'
             operation["description"]=(
                 "Copy the current stored workbook using SQLite backup, including native metadata and receipts. "
-                "The source handle stays open. A copy has no operation ID. After a failed or lost response, "
-                "preserve any destination and inspect it before use or retry.")
+                "The source handle stays open. A copy has no receipt. After a failed or lost response, "
+                "preserve any destination and inspect it before use or retry, unless destination_requires_inspection is false. "
+                f"At most {MAX_COPIES} copies are in progress at once (COPY_BUSY).")
         if path.endswith(('/workbooks/{workbook}/export/xlsx','/workbooks/{workbook}/export/ods')):response='SpreadsheetExportResult'
         if path.endswith(('/workbooks/{workbook}/export/csv','/workbooks/{workbook}/list/export/csv')):response='CsvExportResult'
         if response:operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/'+response}}}
@@ -1036,6 +1039,7 @@ class Service(ThreadingHTTPServer):
         self.token, self.handler = token or secrets.token_urlsafe(32), handler
         self.workbooks, self.registry_lock = {}, threading.RLock()
         self.active_operations={}
+        self._copies=0
         self._structure_workers = {}
         self._structure_results = {}
         self._path_locks, self._opening = {}, set()
@@ -1676,20 +1680,8 @@ class Service(ThreadingHTTPServer):
             require(isinstance(body.get("path"), str) and body["path"] and "\x00" not in body["path"],
                     "INVALID_PATH", "A native copy destination path is required")
             operation = body.get("operation_id")
-            try:
-                with self._cancellable_copy(book, operation) as discard:
-                    return book.snapshot(body["path"], cancel_event=cancel, discard_event=discard)
-            except (EngineError,OSError,sqlite3.Error) as error:
-                removed=isinstance(error,EngineError) and error.body.pop("destination_removed",False)
-                if not isinstance(error,EngineError):
-                    error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
-                elif error.body["code"] == "CANCELLED" and self._stopping and not removed:
-                    error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
-                elif error.body["code"] == "CANCELLED" and cancel.is_set() and not removed:
-                    error=EngineError("NOT_FOUND","Workbook handle was released during the copy. Preserve any destination for inspection",404)
-                error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=not removed)
-                if operation is not None: error.body["operation_id"]=operation
-                raise error
+            with self._admit_copy(book, operation) as discard:
+                return self._save_copy(book, body["path"], operation, cancel, discard)
         if method == "GET" and suffix == ["calculation", "status"]:
             with book.lock:
                 status = book.calculation_status()
@@ -1825,22 +1817,41 @@ class Service(ThreadingHTTPServer):
                             traceback.print_exc(file=sys.stderr)
 
     @contextmanager
-    def _cancellable_copy(self, book, operation):
-        """Let ``/operations/{operation}/cancel`` stop a copy that was given an ID. It keeps no receipt."""
-        if operation is None:
-            yield None
-            return
-        require(isinstance(operation, str) and 0 < len(operation) <= 100, "OPERATION_ID", "operation_id must have 1 to 100 characters")
+    def _admit_copy(self, book, operation):
+        """Admit a few copies at a time, because one can hold a request slot for minutes. ``/operations/{operation}/cancel`` stops a
+        copy that was given an ID. It keeps no receipt."""
+        require(operation is None or isinstance(operation, str) and 0 < len(operation) <= 100, "OPERATION_ID",
+                "operation_id must have 1 to 100 characters")
         key = book, operation
-        event = threading.Event()
+        event = None if operation is None else threading.Event()
         with self.registry_lock:
-            require(key not in self.active_operations, "OPERATION_RUNNING", "An operation with this ID is active", 409)
-            self.active_operations[key] = event
+            require(self._copies < MAX_COPIES, "COPY_BUSY", f"At most {MAX_COPIES} native copies can be in progress. Try again when one finishes", 409)
+            if event is not None:
+                require(key not in self.active_operations, "OPERATION_RUNNING", "An operation with this ID is active", 409)
+                self.active_operations[key] = event
+            self._copies += 1
         try:
             yield event
         finally:
             with self.registry_lock:
-                self.active_operations.pop(key, None)
+                self._copies -= 1
+                if event is not None:
+                    self.active_operations.pop(key, None)
+
+    def _save_copy(self, book, path, operation, cancel, discard):
+        try:
+            return book.snapshot(path, cancel_event=cancel, discard_event=discard)
+        except (EngineError,OSError,sqlite3.Error) as error:
+            removed=isinstance(error,EngineError) and error.body.pop("destination_removed",False)
+            if not isinstance(error,EngineError):
+                error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
+            elif error.body["code"] == "CANCELLED" and self._stopping and not removed:
+                error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
+            elif error.body["code"] == "CANCELLED" and cancel.is_set() and not removed:
+                error=EngineError("NOT_FOUND","Workbook handle was released during the copy. Preserve any destination for inspection",404)
+            error.body.update(destination=path,copy_outcome="incomplete",destination_requires_inspection=not removed)
+            if operation is not None: error.body["operation_id"]=operation
+            raise error
 
     def _cancel_operation(self,book,operation):
         with self.registry_lock:event=self.active_operations.get((book,operation))
