@@ -89,6 +89,15 @@ def stop_worker(process,*,finished=False):
         process.join()
 
 
+def why_silent(process,error):
+    """Say why no more messages come from a worker: it ended without a result, or it sent something else."""
+    if isinstance(error,(EOFError,ConnectionError)):
+        process.join(timeout=.5)  # It closes its pipe a moment before it is gone.
+        code=process.exitcode
+        if code is not None:return 'ended unexpectedly ('+(f'signal {-code}' if code<0 else f'exit code {code}')+')'
+    return 'broke its broker protocol: '+(str(error) or type(error).__name__)
+
+
 def worker_expired():
     """End this worker and its programs, because it outlived its budget or because the service is gone."""
     if os.name=='posix' and os.getpgrp()==os.getpid():os.killpg(os.getpid(),signal.SIGKILL)
@@ -264,7 +273,7 @@ def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
             if time.monotonic()>=deadline:
                 raise HookFailure("Required Python handler timed out; operation rolled back")
             if isinstance(message,Exception):
-                raise HookFailure("Required Python handler exited or broke its broker protocol: "+str(message)) from message
+                raise HookFailure("Required Python handler "+why_silent(process,message)) from message
             method = message.pop("method",None)
             if method == "done":
                 if message: raise HookFailure("Invalid Python handler completion message")

@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 import types
-from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,report,stop_watchdog,stop_worker,tell,worker_expired
+from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,report,stop_watchdog,stop_worker,tell,why_silent,worker_expired
 
 
 class _WorkbookModuleLoader(importlib.abc.Loader):
@@ -142,7 +142,7 @@ def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics,*
             except queue.Empty:continue
             check()
             if time.monotonic()>=deadline:raise MacroFailure('MACRO_TIMEOUT','Python macro exceeded its two-second budget',diagnostics['logs'])
-            if isinstance(message,Exception):raise MacroFailure('MACRO_WORKER_FAILED','Macro exited or broke its broker protocol: '+str(message),diagnostics['logs'])
+            if isinstance(message,Exception):raise MacroFailure('MACRO_WORKER_FAILED','The macro '+why_silent(process,message),diagnostics['logs'])
             method=message.pop('method',None)
             if method=='log':
                 if set(message)!={'text'} or not isinstance(message['text'],str):raise MacroFailure('MACRO_PROTOCOL','Invalid macro log message',diagnostics['logs'])
@@ -254,7 +254,7 @@ def invoke_bindings(calls,operation,dispatch,deadline,*,workbook_modules=None):
             try:message=incoming.get(timeout=min(.02,max(0,deadline-time.monotonic())))
             except queue.Empty:continue
             if time.monotonic()>=deadline:raise timeout()
-            if isinstance(message,Exception):raise failure('BINDING_FAILED','worker exited or broke its broker protocol: '+str(message))
+            if isinstance(message,Exception):raise failure('BINDING_FAILED','the worker '+why_silent(process,message))
             if 'starting' in message:
                 index=message['starting']
                 if set(message)!={'starting'} or type(index) is not int or not running[0]<=index<len(calls):raise failure('BINDING_FAILED','invalid binding worker message')

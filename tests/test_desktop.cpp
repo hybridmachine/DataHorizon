@@ -1983,6 +1983,28 @@ private slots:
         QCOMPARE(model->data(model->index(0,1)).toString(),QString("16"));
         QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("nonnegative"));
     }
+    // test_python_failure_clients.py compares the same failures through REST, the SDK and the CLI.
+    void failingHandlerLeavesTheGridAndTheDraft_data() {
+        QTest::addColumn<QString>("how");QTest::addColumn<QString>("message");
+        QTest::newRow("exception")<<"raise"<<"ValueError: Not allowed here";QTest::newRow("timeout")<<"timeout"<<"Required Python handler timed out";
+        QTest::newRow("exit")<<"exit"<<"ended unexpectedly (exit code 7)";QTest::newRow("rejected call")<<"context"<<"not a valid A1 address";
+    }
+    void failingHandlerLeavesTheGridAndTheDraft() {
+        QFETCH(QString,how);QFETCH(QString,message);QTemporaryDir temp;
+        StartupOptions options;options.automaticWorkbook=false;options.handler=QString(DATAHORIZON_FIXTURES)+"/failing_hook.py";
+        MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady),changed(&window,&MainWindow::operationFinished);
+        window.openBook(temp.filePath("failing.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        auto *model=window.model();const auto cell=model->index(0,0),generated=model->index(0,3);QTRY_VERIFY_WITH_TIMEOUT(model->loaded(cell),5000);
+        QVERIFY(model->setData(cell,how,Qt::EditRole));QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,15000);QVERIFY(!changed[0][0].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=2,10000);
+        const auto issues=window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText();QVERIFY2(issues.contains(message),qPrintable(issues));
+        auto *source=window.findChild<QLineEdit *>("source");QTRY_COMPARE_WITH_TIMEOUT(source->text(),how,5000);QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        QVERIFY(source->isModified());QCOMPARE(model->data(cell).toString(),QString());QCOMPARE(model->data(generated).toString(),QString());
+        // The same handler accepts the next edit.
+        source->setText("fine");QTest::keyClick(source,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(changed.count(),2,10000);QVERIFY(changed[1][0].toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(cell).toString(),QString("fine"),5000);QTRY_COMPARE_WITH_TIMEOUT(model->data(generated).toString(),QString("part of the edit"),5000);
+    }
     void closingWindowRequiresExplicitDiscardOfAnActiveCellDraft() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);

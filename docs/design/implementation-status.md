@@ -31,6 +31,12 @@ As before, programs keep running when the code returned or raised its own except
 **Verification.** `test_worker_isolation` now runs on Windows too, and has new tests for rejected `ctx` calls, a service that is gone, and a program that leaves the job. They passed on Linux, and with Python 3.13 and 3.11 for Windows under Wine 9. Each new rule was taken out once, and the tests then failed. The 102 other test files that mention handlers, macros or rules passed on Linux (1,638 tests). Real Windows and macOS follow with the next full run.
 **Cost on Windows:** the worker has to load `ctypes`, which took about 70 ms under Wine, where one edit with a handler takes about 1.6 s. It was not measured on real Windows.
 
+### Failures look the same everywhere
+
+`test_python_failure_clients` makes a handler, a rule and a macro fail in four ways: an exception, the time limit, a process that ends, and a rejected `ctx` call. REST, the SDK and the CLI give the same code, message and HTTP status each time. Nothing of the edit remains, the receipt is kept, and sending the operation again does not run the code again. In the desktop, `failingHandlerLeavesTheGridAndTheDraft` checks a handler in the same four ways: the cell keeps its value, the text that was typed stays in the editor, and Issues names the reason.
+
+A worker that ended without a result now says so, with its exit code or signal. Before, the message broke off after "broke its broker protocol: ".
+
 ## January 2, 2027 Save a copy of large workbooks
 
 **Save a copy** had 5 seconds, whatever the size, and held the workbook during that time. On a slow disk a large workbook could never be copied, and edits by other programs waited.
