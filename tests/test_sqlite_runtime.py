@@ -136,7 +136,8 @@ class InstallTests(unittest.TestCase):
         self.add_finder()
         result = self.run_code('import sqlite3\n')
         self.assertNotEqual(result.returncode, 0)
-        self.assertRegex(result.stderr, 'ImportError.*datahorizon-sqlite')
+        # Windows names the module that it cannot load, and not its file.
+        self.assertRegex(result.stderr, 'ImportError.*(datahorizon-sqlite|DLL load failed while importing _sqlite3)')
         self.assertEqual(self.answer('import json\nprint(json.dumps("other programs run"))\n'), 'other programs run')
 
     def test_the_launchers_stop_with_one_line(self):
