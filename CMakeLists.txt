@@ -243,10 +243,13 @@ if(BUILD_TESTING)
     target_compile_definitions(desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     # Windows service startup and modal automation can exhaust a single
     # process timeout. Give each part its own view state and Qt text log.
+    # An optional last argument splits the suite on the other platforms too.
     function(add_large_qt_suite suite log_name state_name timeout windows_parts)
         set(parts 1)
         if(WIN32)
             set(parts ${windows_parts})
+        elseif(ARGC GREATER 5)
+            set(parts ${ARGV5})
         endif()
         foreach(part RANGE 1 ${parts})
             if(parts GREATER 1)
@@ -264,7 +267,8 @@ if(BUILD_TESTING)
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-${state}.ini")
         endforeach()
     endfunction()
-    add_large_qt_suite(desktop desktop desktop 1200 6)
+    # It took 1,172 of its 1,200 seconds on a hosted Mac.
+    add_large_qt_suite(desktop desktop desktop 1200 6 3)
     add_executable(calculation_desktop_tests tests/test_calculation_desktop.cpp)
     target_link_libraries(calculation_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME calculation_desktop COMMAND calculation_desktop_tests -o calculation-desktop-tests.txt,txt)
