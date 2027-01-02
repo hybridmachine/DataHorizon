@@ -19,7 +19,7 @@ class TableBrowseTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.path=Path(self.temp.name)/'browse.dhwb';self.book=Workbook(self.path,create=True);self.addCleanup(self.book.close)
         self.apply('table_create',name='Data',columns=[dict(name='Name'),dict(name='Qty',type='integer'),dict(name='Note')]);self.item=table(self.book.db,'Data');self.cols=[col['id'] for col in self.item['columns']]
-        with closing(sqlite3.connect(self.path,isolation_level=None)) as db:db.executemany('INSERT INTO Data(Name,Qty,Note) VALUES(?,?,?)',[(None if i%7==0 else 'G'+str(i%4),None if i%9==0 else i%11,'x'*400 if i%10==0 else '') for i in range(603)])
+        with closing(sqlite3.connect(self.path)) as db,db:db.executemany('INSERT INTO Data(Name,Qty,Note) VALUES(?,?,?)',[(None if i%7==0 else 'G'+str(i%4),None if i%9==0 else i%11,'x'*400 if i%10==0 else '') for i in range(603)])
         self.book.info()
     def apply(self,action,**args):return self.book.mutate(dict(action=action,operation_id=str(uuid.uuid4()),expected_state=self.book.state(),**args))
     def read(self,**scope):return read(self.book,dict(table='Data',expected_state=self.book.state(),**scope))

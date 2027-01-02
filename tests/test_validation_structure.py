@@ -192,6 +192,7 @@ class DataValidationStructureTests(unittest.TestCase):
     def test_large_structure_path_maintains_validations(self):
         # Populate 10,500 cells directly via SQLite so rows_insert/rows_delete take large_structure.py!
         sid = self.book.sheet("Sheet1")
+        self.book.db.execute("BEGIN")
         self.book.db.executemany(
             "INSERT INTO cells VALUES(?, ?, 1, '1', 'number', '{}')",
             [(sid, r) for r in range(1, 10_501)],

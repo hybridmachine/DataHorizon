@@ -742,6 +742,7 @@ class ScanStrategyAndLazyDecodingTests(RangeCase):
 
     def test_a_narrow_range_on_a_wide_sheet_seeks_each_row_instead_of_scanning_the_other_columns(self):
         book = self.book({"A1": "1"}); sheet = book.sheet(S)
+        book.db.execute("BEGIN")
         book.db.executemany("INSERT OR REPLACE INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,'1','number')",
                             ((sheet, row, col) for row in range(1, 81) for col in range(1, 401)))
         book.db.commit()
@@ -766,6 +767,7 @@ class ScanStrategyAndLazyDecodingTests(RangeCase):
         for width in (3, 400):
             book = self.book({"A1": "1"}); sheet = book.sheet(S)
             cells = {(row, col) for row in range(1, 61) for col in range(1, width+1) if chosen.random() < 0.6}
+            book.db.execute("BEGIN")
             book.db.execute("DELETE FROM cells")
             book.db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,'1','number')", ((sheet, row, col) for row, col in cells))
             book.db.commit()

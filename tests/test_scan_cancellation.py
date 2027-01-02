@@ -46,7 +46,7 @@ class ScanCancellationTests(unittest.TestCase):
     def test_record_digest_uses_indexed_row_probes_and_parent_cancellation(self):
         with tempfile.TemporaryDirectory() as temp,closing(Workbook(Path(temp)/'scan.dhwb',create=True)) as book:
             sheet=book.sheet('Sheet1')
-            book.db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,?,'unrelated')",[(sheet,r,c) for r in range(1,21) for c in range(2,102)])
+            book.db.execute("BEGIN");book.db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,?,'unrelated')",[(sheet,r,c) for r in range(1,21) for c in range(2,102)]);book.db.commit()
             queries=[];book.db.set_trace_callback(queries.append)
             spec=dict(r1=1,r2=20,c1=1,c2=1)
             self.assertEqual(digest(book,sheet,spec),__import__('hashlib').sha256().hexdigest())

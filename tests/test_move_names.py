@@ -141,8 +141,10 @@ class MoveNamesTests(unittest.TestCase):
         relational.ensure_version(self.book, 13)
         items = [dict(id=str(uuid.uuid4()), name=f"Label_{n}", kind="expression", formula="=Sheet1!$A$1")
                  for n in range(names.MAX_NAMES)]
+        self.book.db.execute("BEGIN")
         self.book.db.executemany("INSERT INTO dh_relational VALUES('name',?,?)",
                                  [(item["id"], json.dumps(item)) for item in items])
+        self.book.db.commit()
         self.move()
         for action, expected in [(None, "$B$2"), ("undo", "$A$1"), ("redo", "$B$2")]:
             if action:
@@ -150,9 +152,11 @@ class MoveNamesTests(unittest.TestCase):
             catalog = self.catalog()
             self.assertEqual(len(catalog), names.MAX_NAMES)
             self.assertEqual({item["formula"] for item in catalog.values()}, {"=Sheet1!" + expected})
+        self.book.db.execute("BEGIN")
         self.book.db.executemany("UPDATE dh_relational SET payload=? WHERE kind='name' AND id=?",
                                  [(json.dumps(dict(item, formula=item["formula"].ljust(4200))), item["id"])
                                   for item in items])
+        self.book.db.commit()
         before = self.book.state()
         with self.assertRaises(EngineError) as caught:
             self.move()

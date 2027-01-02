@@ -41,7 +41,7 @@ class StyleSnapshotTests(unittest.TestCase):
     def test_response_budget_rejects_large_valid_styles(self):
         with tempfile.TemporaryDirectory() as temp,closing(Workbook(Path(temp)/'s.dhwb',create=True)) as b:
             sid=b.sheet('Sheet1');style=encoded({'font_family':'界'*64,'font_size':72,'text_color':'#ffffff','background':'#123abc','border_left':'dashed','border_right':'dashed','border_top':'medium','border_bottom':'thick','format':'currency','currency':'USD','decimals':15,'grouping':True,'align':'center','wrap':True,'bold':True,'italic':True})
-            b.db.executemany('INSERT INTO cells(sheet_id,row,col,style) VALUES(?,?,1,?)',[(sid,r,style) for r in range(1,10001)])
+            b.db.execute('BEGIN');b.db.executemany('INSERT INTO cells(sheet_id,row,col,style) VALUES(?,?,1,?)',[(sid,r,style) for r in range(1,10001)]);b.db.commit()
             with self.assertRaises(EngineError) as error:b.read_styles(sid,dict(r2=10000,expected_state=b.state()))
             self.assertEqual(error.exception.body['code'],'READ_LIMIT');self.assertFalse(b.db.in_transaction)
 

@@ -46,7 +46,7 @@ class TraceTests(unittest.TestCase):
             with self.assertRaises(EngineError) as error:b.trace(sid,dict(row=1,col=1,direction='dependents',expected_state=b.state()))
             self.assertEqual(error.exception.body['code'],'UNSUPPORTED_FORMULA')
             b.db.execute("UPDATE cells SET source='=B1'")
-            b.db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,2,'=A1')",[(sid,r) for r in range(2,1003)])
+            b.db.execute("BEGIN");b.db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,2,'=A1')",[(sid,r) for r in range(2,1003)]);b.db.commit()
             with self.assertRaises(EngineError) as error:b.trace(sid,dict(row=1,col=1,direction='dependents',expected_state=b.state()))
             self.assertEqual(error.exception.body['code'],'LIMIT');self.assertFalse(b.db.in_transaction)
             with self.assertRaises(EngineError):b.trace(sid,dict(row=True,col=1,direction='precedents',expected_state=b.state()))

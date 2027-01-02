@@ -367,6 +367,7 @@ class MergedCellsTests(unittest.TestCase):
         # Seed >10,000 cells directly so rows_insert / rows_delete use large_structure.StagedEdit.
         sid = self.book.sheet("Sheet1")
         with self.book.db:
+            self.book.db.execute("BEGIN")
             self.book.db.executemany(
                 "INSERT INTO cells VALUES(?,?,?,?,?,?)",
                 [(sid, r, 1, str(r), "number", "{}") for r in range(1, 10_050)],

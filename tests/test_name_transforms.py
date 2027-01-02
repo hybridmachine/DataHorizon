@@ -145,8 +145,10 @@ class NameTransformTests(unittest.TestCase):
         relational.ensure_version(self.book, 13)
         items = [dict(id=str(uuid.uuid4()), name=f"Label_{i}", kind="expression", formula="=Middle!A1")
                  for i in range(names.MAX_NAMES)]
+        self.book.db.execute("BEGIN")
         self.book.db.executemany("INSERT INTO dh_relational VALUES('name',?,?)",
                                  [(item["id"], encoded(item)) for item in items])
+        self.book.db.commit()
         for action, options, wanted in (
             ("rows_insert", dict(start=1, count=1), "=Middle!A2"),
             ("sheet_rename", dict(name="Changed"), "='Changed'!A2"),
