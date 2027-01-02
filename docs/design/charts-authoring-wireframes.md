@@ -3,7 +3,7 @@
 Status: Signed off by the owner on November 15, 2026, with the nine decisions and the sixteen owner questions accepted as written.
 
 Changed on January 2, 2027 for [issue #237](https://github.com/hybridmachine/DataHorizon/issues/237): on Windows and Linux the keys of Select Next Chart and Select Previous Chart
-are `Ctrl+J` and `Ctrl+Shift+J`. `Ctrl+Alt+C` is AltGr+C there, a letter on some keyboards. The keys below apply to macOS.
+are `Ctrl+J` and `Ctrl+Shift+J`. `Ctrl+Alt+C` is AltGr+C there, a letter on some keyboards. The owner approved the new keys. The keys below apply to macOS.
 
 Wireframes, November 15, 2026. These Qt Widgets sketches define how a person
 inserts, selects, moves, resizes, reorders, deletes and edits a chart on the
