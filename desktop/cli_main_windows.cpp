@@ -36,15 +36,16 @@ int wmain() {
     const auto python=root/L"runtime"/L"python.exe",launcher=root/L"service"/L"datahorizon"/L"launch_cli.py";
     const char *incomplete="The installed Python runtime or service is incomplete. Install DataHorizon again.\n";
     if(!std::filesystem::is_regular_file(python,error) || !std::filesystem::is_regular_file(launcher,error))return fail(incomplete);
-    std::wstring command=L"\""+python.wstring()+L"\" -I -B \""+launcher.wstring()+L"\""+argumentsOf(GetCommandLineW());
+    // Without UTF-8 mode, Python would read and write pipes in the code page of the computer.
+    std::wstring command=L"\""+python.wstring()+L"\" -I -B -X utf8 \""+launcher.wstring()+L"\""+argumentsOf(GetCommandLineW());
     // Python inherits this, so that a missing DLL ends it instead of opening a window that waits for somebody.
     SetErrorMode(GetErrorMode()|SEM_FAILCRITICALERRORS);
     // Python gets Ctrl+C from the console too. This program stays, so that the shell waits and gets its exit code.
     SetConsoleCtrlHandler([](DWORD event)->BOOL{return event==CTRL_C_EVENT || event==CTRL_BREAK_EVENT;},TRUE);
-    // When this program is ended from outside, the CLI ends with it.
+    // When this program is ended from outside, the CLI, its service and its workers end with it.
     const HANDLE job=CreateJobObjectW(nullptr,nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if(job)SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof limits);
     STARTUPINFOW startup{};startup.cb=sizeof startup;
     startup.dwFlags=STARTF_USESTDHANDLES;
@@ -57,6 +58,9 @@ int wmain() {
     if(job)AssignProcessToJobObject(job,process.hProcess);
     ResumeThread(process.hThread);
     WaitForSingleObject(process.hProcess,INFINITE);
+    // The CLI has stopped its service. A program that the code of a user started may stay.
+    limits.BasicLimitInformation.LimitFlags=0;
+    if(job)SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof limits);
     DWORD code=127;
     GetExitCodeProcess(process.hProcess,&code);
     return cannotLoad(code)?fail(incomplete):static_cast<int>(code);

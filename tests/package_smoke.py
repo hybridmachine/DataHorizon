@@ -10,6 +10,35 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+
+
+def check_ended_cli(command, python, folder, environment):
+    """When the CLI program of Windows is ended from outside, its Python and its service must end too."""
+    shell = Path(environment.get('SYSTEMROOT', r'C:\Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+
+    def running():
+        listing = subprocess.run([str(shell), '-NoProfile', '-Command', 'Get-Process python -ErrorAction SilentlyContinue | ForEach-Object Path'],
+                                 capture_output=True, text=True, timeout=30)
+        return sum(os.path.samefile(line, python) for line in listing.stdout.splitlines() if os.path.isfile(line))
+
+    def wait_for(done):
+        deadline = time.monotonic()+20
+        while not done(count := running()) and time.monotonic() < deadline:
+            time.sleep(.2)
+        return count
+
+    # This command waits for its input after it has started the service.
+    program = subprocess.Popen(command, cwd=folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        started = wait_for(lambda count: count >= 2)
+    finally:
+        program.terminate()
+        program.wait(timeout=10)
+        program.stdin.close()
+    left = wait_for(lambda count: count == 0)
+    if started < 2 or left:
+        raise RuntimeError(f'Ending the CLI program left {left} of its {started} Python processes')
 
 
 def smoke(prefix):
@@ -71,6 +100,17 @@ def smoke(prefix):
         if (run_cli(cli_copy, 'read', 'A1')['cells'][0]['value'] != 20.5
                 or run_cli(cli_book, 'read', 'A1')['cells'][0]['value'] != 8):
             raise RuntimeError('Installed CLI did not preserve independent workbook results')
+
+        if bundled:
+            # Programs pipe UTF-8 JSON, no matter which code page the computer has.
+            text = 'café 東京'
+            edit = json.dumps(dict(action='edit', cells=[dict(row=3, col=1, source=text)]), ensure_ascii=False).encode()
+            applied = subprocess.run([*cli_command, cli_book, 'apply'], cwd=temp, env=environment, input=edit, capture_output=True, timeout=20)
+            found = subprocess.run([*cli_command, cli_book, 'read', 'A3'], cwd=temp, env=environment, capture_output=True, timeout=20)
+            if applied.returncode or found.returncode or json.loads(found.stdout)['cells'][0]['value'] != text:
+                raise RuntimeError(f'The installed CLI changed piped text: {applied.stderr} {found.stdout} {found.stderr}')
+        if bundled and os.name == 'nt':
+            check_ended_cli([*cli_command, cli_book, 'charts', 'create'], Path(python), temp, environment)
 
         # Every process of the app must use the SQLite that the runtime carries: a script, the CLI, the service and Python workers.
         sqlite = None

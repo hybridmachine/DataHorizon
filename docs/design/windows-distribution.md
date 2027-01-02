@@ -24,8 +24,9 @@ The Windows package can carry its own Python, like the [macOS app](macos-distrib
 
 ## The CLI
 
-`datahorizon-cli.exe` starts the bundled Python with `-I -B` and the installed `launch_cli.py`. It never looks for another Python. It passes the command line on unchanged, waits, and returns the exit code of the CLI.
-When somebody ends it, the CLI ends too, and the service of the CLI stops as usual.
+`datahorizon-cli.exe` starts the bundled Python with `-I -B -X utf8` and the installed `launch_cli.py`. It never looks for another Python. It passes the command line on unchanged, waits, and returns the exit code of the CLI.
+When somebody ends it, the CLI, its service and its workers end too. After a normal end, a program that the code of a user started may stay.
+Pipes are UTF-8, no matter which code page the computer has.
 
 ## A damaged runtime
 
