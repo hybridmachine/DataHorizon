@@ -2334,6 +2334,16 @@ private slots:
         QVERIFY(model->cell(model->index(0,0))["style"].toObject()["bold"].toBool());
         QCOMPARE(model->cell(model->index(0,0))["source"].toString(),QString());
     }
+    void ownedServiceStopsInOrderWhenTheAppIsGone() {
+        // All that the service sees of an app that crashed or was killed is the end of this pipe.
+        StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); QSignalSpy ready(&window,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        auto *process=window.findChild<QProcess *>("ownedService"); QVERIFY(process);
+        process->closeWriteChannel();
+        QTRY_COMPARE_WITH_TIMEOUT(process->state(),QProcess::NotRunning,10000);
+        QCOMPARE(process->exitStatus(),QProcess::NormalExit); QCOMPARE(process->exitCode(),0);
+    }
     void ownedServiceIgnoresAmbientPythonModules() {
         QTemporaryDir temp;
         const auto previous=QDir::currentPath(); const auto pythonpath=qgetenv("PYTHONPATH");

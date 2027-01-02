@@ -71,7 +71,8 @@ on its standard input, which only the parent process that started it holds
 through that channel, with one granted key per workbook: a grant reaches
 workbooks already open, replaces any earlier granted key for the same workbook
 UUID, never removes a start-up key, and keeps the total of start-up and granted
-keys within 256. Without the flag standard input is never read. REST exposes
+keys within 256. The service [stops when that input ends](development.md#how-a-service-ends).
+Without the flag no line on standard input can approve code. REST exposes
 inspection and refusal but no endpoint that grants execution; request-body
 fields cannot create grants. The authenticated localhost bearer does not by
 itself activate code, and a client attached to a service it did not start

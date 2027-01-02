@@ -395,6 +395,8 @@ during implementation; the approved decisions above are unchanged.
 - Approval: the service flag is `--owner-channel`; the owning process writes
   `{"approve":"<workbook UUID>:<fingerprint>"}` lines to the service's standard
   input. The SDK exposes this as `LocalService(owner_channel=True).approve(key)`.
+  The service [stops when that input ends](development.md#how-a-service-ends),
+  so it does not outlive a desktop app that crashed.
 - The approval dialog lists changed modules, bindings and the fingerprint. It
   does not display source or a diff.
 - The Undo-history confirmation appears on each code, name or rule change made

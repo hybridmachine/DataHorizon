@@ -120,8 +120,10 @@ class OwnerChannelTests(unittest.TestCase):
     def test_service_without_flag_ignores_stdin(self):
         service=LocalService()
         with service as client,client.open(self.path) as book:
-            with self.assertRaises(RuntimeError):service.approve(book.code()['activation_key'])
-            self.assertFalse(book.code()['approved'])
+            key=book.code()['activation_key']
+            with self.assertRaises(RuntimeError):service.approve(key)
+            service.process.stdin.write(json.dumps(dict(approve=key))+'\n');service.process.stdin.flush();time.sleep(0.5)
+            self.assertFalse(book.code()['approved']);self.assertEqual(list(service.diagnostics),[])
         command=[sys.executable,'-I','-B',str(Path(sys.modules['datahorizon.client'].__file__).with_name('launch.py'))]
         process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def stop():
@@ -147,12 +149,12 @@ class OwnerChannelTests(unittest.TestCase):
             self.assertTrue(wait_until(lambda:len(service.diagnostics)>=4))
             self.assertNotIn(code['activation_key'],'\n'.join(service.diagnostics))
 
-    def test_end_of_input_leaves_service_running_and_closed_service_refuses(self):
-        service=LocalService(owner_channel=True)
-        with service as client,client.open(self.path) as book:
-            service.process.stdin.close();time.sleep(0.3)
-            self.assertIsNone(service.process.poll());book.code()
-        with self.assertRaises(RuntimeError):service.approve(key_for(str(uuid.uuid4())))
+    def test_end_of_input_stops_the_service_in_order_and_it_refuses_approvals(self):
+        service=LocalService(owner_channel=True);self.addCleanup(service.close)
+        book=service.client.open(self.path);key=book.code()['activation_key']
+        service.process.stdin.close()
+        self.assertEqual(service.process.wait(timeout=10),0);self.assertEqual(list(service.diagnostics),[])
+        with self.assertRaises(RuntimeError):service.approve(key)
 
     def test_missing_owner_channel_stops_with_a_message_before_the_handshake(self):
         # As when the process starts without descriptor 0: Python sets sys.stdin to None.

@@ -4,7 +4,7 @@ Run the examples from the repository root with `PYTHONPATH=service`. On Windows,
 
 ## Quick Example (`LocalService`)
 
-`LocalService` starts a private, authenticated service on the loopback interface, gives you a `Client`, and stops the service when the `with` block ends. The service runs with the same Python interpreter as your script, in isolated mode (`-I`).
+`LocalService` starts a private, authenticated service on the loopback interface, gives you a `Client`, and stops the service when the `with` block ends. The service also stops when your script ends without closing it, even if the script is killed. The service runs with the same Python interpreter as your script, in isolated mode (`-I`).
 
 <!-- doc-test: group=sdk-quick -->
 ```python

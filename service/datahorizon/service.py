@@ -2429,15 +2429,15 @@ def _owner_stream():
     if sys.stdin is None:
         raise OSError(errno.EBADF, "standard input is not open")
     fd = sys.stdin.fileno()
-    if os.name != "nt":
-        return open(fd, "rb", buffering=0, closefd=False)
-    # On Windows a blocking read on the standard input pipe can block
-    # child interpreter startup before multiprocessing reaches spawn_main.
-    # Keep the approval pipe private to this service and give children EOF.
+    # Keep the owner's pipe private to this service and give children EOF.
+    # A program that a hook starts would otherwise wait for the owner when it
+    # reads its standard input. On Windows a blocking read on that pipe can even
+    # block child interpreter startup before multiprocessing reaches spawn_main.
     owner = open(os.dup(fd), "rb", buffering=0)
     try:
         with open(os.devnull, "rb") as empty:
-            os.dup2(empty.fileno(), fd, inheritable=False)
+            # POSIX children get descriptor 0 by inheritance, Windows children only what is passed to them.
+            os.dup2(empty.fileno(), fd, inheritable=os.name != "nt")
     except BaseException:
         owner.close()
         raise
@@ -2447,8 +2447,9 @@ def _owner_stream():
 def read_owner_channel(stream, store, limit=4096):
     """Apply {"approve": key} lines read from an unbuffered stream.
 
-    Problems yield one short stderr line and never stop the service. Lines are split here
-    because a buffered reader's lock can abort interpreter shutdown while a daemon thread waits.
+    Problems yield one short stderr line and never stop the service. This returns when the stream ends; see
+    follow_owner. Lines are split here because a buffered reader's lock can abort interpreter shutdown while a
+    daemon thread waits.
     """
     def warn(text):
         try:print('owner channel: '+text,file=sys.stderr,flush=True)
@@ -2478,6 +2479,21 @@ def read_owner_channel(stream, store, limit=4096):
                 if skipping:warn('line too long, ignored')
                 elif pending:apply(bytes(pending))
                 pending.clear();skipping=False
+
+
+def follow_owner(server, stream):
+    """Read the owner's pipe until it ends, then stop the service.
+
+    Only the owner holds the other end, so the pipe ends when the owner closes it or is gone, however it ended.
+    The stop is requested like that of a stop signal: service_actions raises it in the main thread, which runs the
+    orderly shutdown. Nothing is interrupted here; an edit that is running commits or rolls back as a whole."""
+    if server.owner_channel:
+        read_owner_channel(stream, server.approved_code)
+    else:
+        try:
+            while stream.read(4096): pass
+        except (OSError, ValueError): pass  # unreadable: the owner cannot be followed any more, as if it were gone
+    server.stop_requested = True
 
 
 STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGBREAK")  # SIGBREAK: a Windows console's Ctrl+Break
@@ -2513,12 +2529,13 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--handler", type=Path, help="Explicitly activate a trusted service-side on_change Python file")
     parser.add_argument("--approve-code",action="append",default=[],help="Operator-approved workbook UUID:code SHA256 (repeatable; process-local)")
-    parser.add_argument("--owner-channel",action="store_true",help="Accept code approval lines from standard input (the owning parent process only)")
+    parser.add_argument("--owner-channel",action="store_true",help="For the owning parent process: accept code approval lines from standard input, and stop when it ends")
+    parser.add_argument("--stop-with-owner",action="store_true",help="For the owning parent process: stop when standard input ends. Without this or --owner-channel, standard input is not read")
     args = parser.parse_args()
     server = Service(args.port, handler=args.handler.resolve() if args.handler else None,approved_code=args.approve_code,owner_channel=args.owner_channel)
-    if args.owner_channel:
-        # Set up before the handshake so no child inherits the approval pipe.
-        # Without the channel the parent could never approve code: stop here.
+    if args.owner_channel or args.stop_with_owner:
+        # Set up before the handshake so no child inherits the owner's pipe.
+        # Without it the parent could never approve code, and its end would go unnoticed: stop here.
         try:
             owner = _owner_stream()
         except OSError as error:
@@ -2526,7 +2543,7 @@ def main():
             print(f"DataHorizon service: the owner channel on standard input is unavailable ({error}).",
                   file=sys.stderr, flush=True)
             sys.exit(2)
-        threading.Thread(target=read_owner_channel,args=(owner,server.approved_code),daemon=True).start()
+        threading.Thread(target=follow_owner,args=(server,owner),daemon=True).start()
     try:
         # Before the ready line: the parent may stop the service as soon as it has read it.
         stop_on_signals(server)

@@ -58,7 +58,8 @@ macOS runner's slow hostname-resolution path without increasing startup budgets.
 
 The desktop launches a private, authenticated loopback service using the Python
 interpreter found by CMake. DATAHORIZON_PYTHON overrides it. Normal grid operations
-use REST; the GUI never opens SQLite. It only terminates a service it started.
+use REST; the GUI never opens SQLite. It only terminates a service it started;
+see [how a service ends](#how-a-service-ends).
 The service remains useful without a desktop.
 Owned desktop and SDK services invoke an absolute trusted launcher with
 [Python isolated mode](https://docs.python.org/3.13/using/cmdline.html#cmdoption-I).
@@ -90,6 +91,35 @@ Qt sets [NoProxy](https://doc.qt.io/qt-6.8/qnetworkaccessmanager.html#setProxy).
 Clients reject service redirects instead of forwarding credentials or workbook
 payloads to another endpoint. A redirected mutation retains its pending ID for
 reconciliation; a redirect body cannot supply a terminal operation receipt.
+
+### How a service ends
+
+| Service | Started by | Ends |
+| --- | --- | --- |
+| Owned | The desktop app, an SDK program with `LocalService`, or a CLI command on a workbook file | When its owner stops it, or by itself when the owner is gone |
+| Started directly | A person or a script, with `launch.py` | On SIGTERM, Ctrl+C or, on Windows, Ctrl+Break |
+
+An owner holds the other end of the service's standard input. The operating system
+ends that pipe when the owner is gone, also after a crash, SIGKILL or, on Windows,
+`TerminateProcess`. The service notices within half a second and does its normal
+shutdown: it cancels jobs, closes the workbooks, removes its staging directory and
+exits with code 0. A running edit is first committed or rolled back as a whole.
+
+- **Two options ask for this.** `--owner-channel` also accepts code approvals on the
+  pipe. The desktop app and `LocalService(owner_channel=True)` use it.
+  `--stop-with-owner` ignores what the pipe says and only waits for its end. Every
+  other `LocalService` uses it, and so does the CLI.
+- **Without them, standard input is never read.** A service that you start directly
+  runs on when its standard input is closed, empty or `/dev/null`. Use the options only
+  in a program that keeps the pipe open.
+- **The pipe is private to the service.** Its workers, and programs that rules and
+  macros start, find an empty standard input.
+- **A fork of the owner holds the pipe too.** The service stops when the last of them
+  has ended, so a program that puts itself in the background with `fork` keeps its
+  service. Programs started with `subprocess` do not hold the pipe.
+- **An owner that closes its service uses a stop signal**, which works at once. On
+  Windows, `LocalService.close` and the desktop app end the process without its
+  shutdown, and the next service removes the staging directory.
 
 ### API explorer transfer check
 

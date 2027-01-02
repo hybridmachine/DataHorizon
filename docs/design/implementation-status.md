@@ -4,6 +4,28 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 services stop with their owner
+
+A service that the CLI, an SDK program or the desktop app had started ran on when that program was killed or crashed. It kept the workbook open and its staging directory on the disk.
+
+- **The service now stops by itself.** It notices the end of its owner within half a second and does its normal shutdown. A running edit is committed or rolled back as a whole.
+- **The owner's pipe is the signal**, on all platforms: the standard input of the service. `--owner-channel` now includes this. Before, the service ran on when that channel ended. `LocalService` uses the new
+  option `--stop-with-owner` when it has no owner channel.
+- **A service that you start directly is not affected.** It never reads its standard input.
+- **Rules can start programs that read standard input.** In a service with the owner channel, so also in the desktop app on macOS and Linux, such a program waited for the owner until the time of the rule was over. It now finds an
+  empty input.
+
+[How a service ends](development.md#how-a-service-ends) has the details and the limit for programs that use `fork`.
+
+**Verification**, on Linux with Python 3.13.18 and Qt 6.8.4. macOS and Windows were not tested.
+
+- `tests/test_owner_end.py` ends the CLI and SDK programs with SIGTERM and SIGKILL, and with `terminate` on Windows, also during an edit. It also starts services directly, with their standard input closed, ended and empty.
+- The desktop app was ended with SIGKILL, SIGTERM and SIGSEGV. Each time its service had stopped within 0.4 s. The suites `desktop` and `python_workspace` passed.
+- The whole service suite, 3,827 tests in four parts at the same time, ran with 57 skipped and three failures. All three also occur with the old service code:
+  - `test_sqlite_runtime` cannot hide the SQLite that is built into the Python of this container.
+  - `test_fresh_read_timeout_returns_pending_not_limit_error` sometimes misses a wait of 0.05 s on a busy computer. Alone it passed.
+  - `test_owned_cli_group_interrupt_leaves_its_service_available_for_cancel` needs Ctrl+C, which a shell turns off for a suite that a script starts with `&`. Started normally it passed.
+
 ## January 2, 2027 list jobs on large workbooks
 
 A job that sorts, filters or searches cells reads a private copy of the workbook. That copy and its checks had 5 seconds, also for a workbook of 335 MB, where a busy computer sometimes

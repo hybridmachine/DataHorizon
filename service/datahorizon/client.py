@@ -1484,7 +1484,10 @@ class WorkbookClient:
 
 
 class LocalService:
-    """Owns only the child service it started; external services are never stopped."""
+    """Owns only the child service it started; external services are never stopped.
+
+    The service also stops by itself when your program ends without close(), even if it is killed. A child that your
+    program made with os.fork keeps the service running until the child ends too."""
 
     def __init__(self, handler=None, *, approved_code=(), owner_channel=False, isolate_interrupts=False):
         command = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve().with_name("launch.py"))]
@@ -1493,15 +1496,16 @@ class LocalService:
         if handler:
             command += ["--handler", str(handler)]
         self.owner_channel = bool(owner_channel)
-        if self.owner_channel:command.append("--owner-channel")
+        # With either option the service stops when its standard input ends, and that pipe ends with this process.
+        command.append("--owner-channel" if self.owner_channel else "--stop-with-owner")
         process_group = {}
         if isolate_interrupts:
             # The owning CLI handles terminal interrupts while its service remains available for cancellation.
             process_group = {"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session":True}
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE if self.owner_channel else subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                        **process_group)
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, encoding="utf-8", errors="replace", **process_group)
         self.diagnostics = deque(maxlen=40)
+        # Its reference to self also keeps the pipe open for a program that holds only the client.
         self._diagnostics_thread=threading.Thread(target=lambda:self.diagnostics.extend(iter(self.process.stderr.readline,"")),daemon=True)
         self._diagnostics_thread.start()
         ready = queue.Queue()
@@ -1524,9 +1528,6 @@ class LocalService:
         except (OSError,ValueError):raise RuntimeError("The service is not running") from None
 
     def close(self):
-        if self.owner_channel and self.process.stdin is not None:
-            try:self.process.stdin.close()
-            except (OSError,ValueError):pass
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -1534,6 +1535,9 @@ class LocalService:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        # Only now: the end of this pipe is a stop request too, but the service notices it later than the signal.
+        try:self.process.stdin.close()
+        except (OSError,ValueError):pass
         self.process.stdout.close()
         self._diagnostics_thread.join(timeout=1)
         self.process.stderr.close()
