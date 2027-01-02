@@ -6,6 +6,8 @@ Run the examples from the repository root with `PYTHONPATH=service`. On Windows,
 
 `LocalService` starts a private, authenticated service on the loopback interface, gives you a `Client`, and stops the service when the `with` block ends. The service runs with the same Python interpreter as your script, in isolated mode (`-I`).
 
+If your script is killed, or ends without closing the service, the service stops by itself. An edit that was running is then stored completely or not at all. This does not apply with `owner_channel=True`: close that service yourself.
+
 <!-- doc-test: group=sdk-quick -->
 ```python
 from datahorizon.client import LocalService
