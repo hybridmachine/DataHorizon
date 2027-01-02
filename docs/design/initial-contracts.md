@@ -94,7 +94,13 @@ The snapshot covers stored data, including workbook identity, native
 metadata and durable operation receipts. A successful response names
 the destination and reports `outcome=committed`. The service copies
 the current SQLite state, which may include changes since the client's
-last read. A snapshot does not allocate a new mutation ID. The SDK
+last read. A snapshot does not allocate a new mutation ID. A client can
+send its own `operation_id`, so that
+`POST /v1/workbooks/{workbook}/operations/{operation}/cancel` can stop
+the copy. Nothing is recorded under this ID. The error is then
+`CANCELLED`, and `destination_requires_inspection` is false when the
+unfinished file was removed. This is the only case in which the service
+removes it, and only while it is still the file that it created. The SDK
 requires any unresolved write on its handle to be reconciled first.
 If it loses the response or cannot match it to the destination, the
 SDK raises `SnapshotOutcomeUnknown`. The CLI reports
