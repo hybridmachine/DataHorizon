@@ -1522,6 +1522,8 @@ def _type_label(spec: dict[str, Any], schema: Any) -> str:
         if target.get("type") in ("string", "integer", "number", "boolean") and "properties" not in target:
             return f"{target['type']} ({name})"
         return name
+    if schema.get("enum") == [None]:
+        return "null"
     if "oneOf" in schema or "anyOf" in schema:
         alts = schema.get("oneOf") or schema.get("anyOf") or []
         labels = [_type_label(spec, a) for a in alts if isinstance(a, dict) and ("$ref" in a or "type" in a)]

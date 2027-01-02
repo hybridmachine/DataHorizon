@@ -17,6 +17,11 @@ RESPONSES = {"/views/preview": "ViewPreview", "/views/read": "ViewDefinition", "
              "/views/steps": "ViewStepsAnswer"}
 
 
+def _or_null(schema, **extra):
+    """OpenAPI 3.0 has no nullable reference: ``nullable`` beside ``allOf`` still refuses null."""
+    return {"anyOf": [schema, {"type": "object", "nullable": True, "enum": [None]}], **extra}
+
+
 def install(schemas, actions, common):
     text = {"type": "string"}
     texts = {"type": "array", "items": text}
@@ -41,7 +46,8 @@ def install(schemas, actions, common):
     state = {"type": "string", "description": "State from the reviewed workbook"}
 
     def record(properties, optional=(), **extra):
-        return {"type": "object", "required": [key for key in properties if key not in optional], "properties": properties, **extra}
+        required = [key for key in properties if key not in optional]  # An empty list is not valid in OpenAPI 3.0.
+        return {"type": "object", **({"required": required} if required else {}), "properties": properties, **extra}
     kind = {"type": "string", "enum": ["table", "source", "view"]}
     reads = {"id": uuid, "name": text, "kind": kind}
     summary = {
@@ -101,7 +107,7 @@ def install(schemas, actions, common):
         "state": text, "view": {**maybe, "description": "ID of the view being changed"}, "name": text,
         "sql": {**text, "description": "The SQL that will be saved, with every * replaced"}, "columns": texts,
         "reads": {"type": "array", "items": used}, "warnings": warnings, "charts": lost,
-        "review": {"allOf": [{"$ref": "#/components/schemas/ViewReview"}], "nullable": True, "description": "What happens to the views that read this one"}})
+        "review": _or_null({"$ref": "#/components/schemas/ViewReview"}, description="What happens to the views that read this one")})
     common["view_review"] = {"allOf": [{"$ref": "#/components/schemas/ViewReviewRequest"}], "description":
                              "The answer to VIEW_REVIEW_REQUIRED: submit the same edit again with a fix for each view. The edit and the fixes commit together"}
     common["confirm_large_structure"] = {"type": "boolean", "default": False, "description":
@@ -119,7 +125,7 @@ def install(schemas, actions, common):
         view_notice={"type": "string", "description": "The same in words, such as: Renamed Region to Area. 2 views updated."},
         query_converted={**uuid, "description": "Saved query that became this view and was deleted"},
         charts_converted={"type": "array", "items": uuid, "description": "Charts that read the converted query and now read the view"})
-    _install_steps(schemas, state, sql, record, reads, texts, warnings)
+    _install_steps(schemas, state, sql, record, {"type": "array", "items": used}, texts, warnings)
 
 
 def _install_steps(schemas, state, sql, record, reads, texts, warnings):
@@ -139,7 +145,7 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
         ref("ViewStepColumn"),
         closed({"text": {**text, "description": "Also a date or time, as 2026-12-31"}}),
         closed({"number": {**text, "description": "A number as text, such as -12.50, so that no digit is lost"}}),
-        closed({"total": {"type": "string", "enum": list(TOTALS)}, "value": {"allOf": [ref("ViewStepValue")], "nullable": True, "description": "Null counts rows"},
+        closed({"total": {"type": "string", "enum": list(TOTALS)}, "value": _or_null(ref("ViewStepValue"), description="Null counts rows"),
                 "distinct": {**flag, "default": False, "description": "Count or add equal values once"}}, ("value", "distinct")),
         closed({"expression": {**text, "description": "SQL without a SELECT and without window functions, such as s.Qty * s.Price. The answer names every column with its alias"}})]}
     searches = [f"{word}{name}" for name in SEARCHES for word in ("", "not_")]
@@ -152,7 +158,7 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
         closed({**test, "test": {"type": "string", "enum": searches}, "to": closed({"text": {**text, "minLength": 1}})},
                description="Looks for a text without wildcards. A to Z match in any case"),
         *(closed({kind: many(ref("ViewStepCondition"))}) for kind in ("all", "any")), closed({"not": ref("ViewStepCondition")}), closed({"expression": text})]}
-    condition = {"allOf": [ref("ViewStepCondition")], "nullable": True}
+    condition = _or_null(ref("ViewStepCondition"))
     key = closed({"left": ref("ViewStepColumn"), "right": ref("ViewStepColumn")}, description="One side is a column of the table that this join adds")
     order = {"direction": {"type": "string", "enum": ["asc", "desc"], "default": "asc"},
              "empty": {"type": "string", "enum": ["first", "last"], "description": "Where empty values go. Without it, first for asc and last for desc"}}
@@ -184,7 +190,7 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
     place = {"position": {**count, "description": "Start in the SQL, in characters from 0"}, "end": count}
     schemas["ViewStepsAnswer"] = record({
         "state": text, "fits": {**flag, "description": "Whether the wizard can show the SQL. The service decides, and only when it means exactly the same"},
-        "steps": {"allOf": [ref("ViewSteps")], "nullable": True},
+        "steps": _or_null(ref("ViewSteps")),
         "sql": {**text, "nullable": True, "description": "The SQL that these steps write. SQL in the request is never changed: use this only after the user changed a step"},
         "loses": {"type": "array", "items": {"type": "string", "enum": ["comments", "star", "layout"]}, "description":
                   "What the SQL in the request has that writing it from steps would lose: comments, a * that becomes a list of columns, or only spaces and spelling"},
