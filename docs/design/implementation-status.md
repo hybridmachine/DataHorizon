@@ -4,6 +4,20 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 Python in the Windows package
+
+The [Windows package](windows-distribution.md) can carry CPython 3.13.18, from the same release as the macOS app (#236). Before, it needed a Python that somebody installed separately.
+
+- **Pinned and verified.** `tools/stage_runtime.py --platform windows-x64` compares the SHA-256 before it opens the archive. The package has the licenses and names the exact source of each library.
+- **Its own CLI program.** `bin/datahorizon-cli.exe` uses only the bundled Python.
+- **A damaged runtime is explained.** Without `python.exe` or `python313.dll`, the app and the CLI say what is wrong. Windows does not open a dialog of its own.
+
+**Limits.** SQLite is 3.53.1, and 3.55.0 in the macOS app. There is no installer and no signature, and no clean Windows machine was tried (#214).
+
+**Verification.** [A hosted run](https://github.com/hybridmachine/DataHorizon/actions/runs/53234316702) on Windows Server 2022 built the package and passed the 16 short suites. The installed copy was moved, and passed the checks of the app, SDK,
+CLI, a macro, the Supplies workbook and both kinds of damage without Python on `PATH`. Under Wine 9 the CLI also kept quotes, `%`, `&` and letters outside ASCII, and its Python ended when the CLI program was ended.
+The long suites were not run on Windows with this change.
+
 ## January 2, 2027 list jobs on large workbooks
 
 A job that sorts, filters or searches cells reads a private copy of the workbook. That copy and its checks had 5 seconds, also for a workbook of 335 MB, where a busy computer sometimes
