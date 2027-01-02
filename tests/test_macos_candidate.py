@@ -141,7 +141,7 @@ class CandidateTests(unittest.TestCase):
         self.assertFalse(work.exists())
 
     def test_a_still_mounted_image_is_never_deleted(self):
-        with mock.patch.object(Path, 'is_mount', return_value=True), contextlib.redirect_stderr(io.StringIO()) as errors:
+        with mock.patch.object(candidate.os.path, 'ismount', return_value=True), contextlib.redirect_stderr(io.StringIO()) as errors:
             with candidate._workspace() as work:
                 (work / 'mounted').mkdir()
         self.addCleanup(shutil.rmtree, work)

@@ -2,6 +2,7 @@
 """Private SQLite snapshots and bounded disk-spooled read-only query results."""
 from contextlib import closing,contextmanager
 import hashlib
+import itertools
 import json
 import math
 from pathlib import Path
@@ -10,7 +11,7 @@ import sqlite3
 import threading
 import time
 from .engine import EngineError,encoded,require,integer,boolean,sql_deadline
-from .private_copy import COPY_PAGES,COPY_RATE,COPY_SECONDS,Clock,Moved,copy_limit,copy_pages,copy_timeout,left_by_a_dead_writer,written
+from .private_copy import COPY_PAGES,COPY_RATE,COPY_SECONDS,Clock,Moved,copy_limit,copy_pages,copy_timeout,left_by_a_dead_writer,stored_bytes,written
 from .relational import tables
 from .query_sql import bindings,authorize,configure,execute,scalar
 from .query_storage import create
@@ -53,6 +54,7 @@ class QueryJobs:
     come with every step and mostly read the same data."""
     def __init__(self,book):
         self.book=book;self.lock=threading.RLock();self.entries={};self.runs=set();self.generation=0;self.stopping=False
+        self.uses=itertools.count()  # The order in which results were looked at. Clocks can show two looks at the same time.
         self.seconds=60;self.busy_seconds=5;self.max_rows=100000;self.max_values=1000000;self.max_bytes=64*1024*1024;self.run_once_bytes=16*1024*1024;self.retention=300;self.max_views=8
         self.wizard_seconds=30;self.copy_seconds=60;self.copy=None;self.copying=threading.Lock()
 
@@ -97,7 +99,7 @@ class QueryJobs:
                 elif kind=='view':self._make_room()
                 directory=create()
                 entry=dict(status='running',phase='Snapshot queued',rows_processed=0,state=self.book.state(),generation=self.generation if kind!='preview' and not planned else None,kind=kind,plan=planned,fingerprint=fingerprint,
-                    cancel=threading.Event(),finished=None,directory=directory,sql=request['sql'],parameters=declarations,values=values,saved=saved,reads=reads,request=asked)
+                    cancel=threading.Event(),finished=None,used=0,directory=directory,sql=request['sql'],parameters=declarations,values=values,saved=saved,reads=reads,request=asked)
                 try:
                     worker=threading.Thread(target=self._run,args=(job_id,entry),daemon=True);entry['worker']=worker;self.entries[job_id]=entry;worker.start()
                 except BaseException:self.entries.pop(job_id,None);self.generation-=kind=='sql';self._cleanup(entry);raise
@@ -105,7 +107,7 @@ class QueryJobs:
 
     def _make_room(self):
         """Drop the rows of the views that nobody has looked at for longest. Whoever still shows one reads it again."""
-        found=sorted((key for key,entry in self.entries.items() if entry['reads'] is not None),key=lambda key:self.entries[key]['finished'] or math.inf)
+        found=sorted((key for key,entry in self.entries.items() if entry['reads'] is not None),key=lambda key:math.inf if self.entries[key]['finished'] is None else self.entries[key]['used'])
         for key in found[:max(0,len(found)-self.max_views+1)]:self._cleanup(self.entries.pop(key))
 
     def _saved(self,request):
@@ -227,7 +229,7 @@ class QueryJobs:
         cancel=entry['cancel'];bound=entry.get('deadline',math.inf);destination=Path(entry['directory'].name)/'snapshot.sqlite'
         waiting=Clock(live_sources.CALCULATION_SECONDS,bound);marks=None;tries=0
         with waiting:known=self.book.data_marks;used=live_sources.prepare_query(self.book,entry['sql'],cancel,entry['state'],waiting.deadline)
-        self._checkpoint(entry,bound);self.book.verify_file();size=self.book.path.stat().st_size
+        self._checkpoint(entry,bound);self.book.verify_file();size=stored_bytes(self.book.path)
         looks=Clock(look_limit(size),bound);copying=Clock(copy_limit(size),bound)
         def late(clock=looks):
             took=clock.took+time.monotonic()-clock.started
@@ -414,7 +416,7 @@ class QueryJobs:
             with self.lock:entry.update(status='failed',phase='No result published',error=dict(code='QUERY_STORAGE_FAILED',message=str(error)[:512],outcome='rejected'))
         finally:
             with self.lock:
-                entry['finished']=time.monotonic()
+                entry['finished']=time.monotonic();entry['used']=next(self.uses)
                 if entry['status']!='completed' or self.stopping:self._cleanup(entry)
 
     @staticmethod
@@ -451,7 +453,7 @@ class QueryJobs:
                 self._expire();entry=self.entries.get(job_id);require(entry is not None,'JOB_NOT_FOUND','Query job expired or is unavailable after restart',404)
                 response=self._view(job_id,entry)
                 if entry['reads'] is not None and error is None:
-                    if response['status']=='completed':why=self._outdated(entry);response.update(freshness=freshness(why),out_of_date=why);entry['finished']=time.monotonic()
+                    if response['status']=='completed':why=self._outdated(entry);response.update(freshness=freshness(why),out_of_date=why);entry['finished']=time.monotonic();entry['used']=next(self.uses)
                 elif error is not None or entry['state']!=self.book.state() or entry['generation'] not in (None,self.generation):
                     response.pop('result',None)
                     if response['status']=='completed':response['status']='stale';response['phase']='Source or query generation changed; rerun explicitly'

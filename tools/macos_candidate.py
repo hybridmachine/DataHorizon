@@ -139,7 +139,7 @@ def _workspace():
     try:
         yield work
     finally:
-        if (work / 'mounted').is_mount():
+        if os.path.ismount(work / 'mounted'):  # Path.is_mount needs Python 3.12 on Windows, where the tests run too.
             print('The disk image is still mounted; preserved ' + str(work), file=sys.stderr)
         else:
             shutil.rmtree(work)

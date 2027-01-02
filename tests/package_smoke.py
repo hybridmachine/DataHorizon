@@ -10,6 +10,35 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+
+
+def check_ended_cli(command, python, folder, environment):
+    """When the CLI program of Windows is ended from outside, its Python and its service must end too."""
+    shell = Path(environment.get('SYSTEMROOT', r'C:\Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+
+    def running():
+        listing = subprocess.run([str(shell), '-NoProfile', '-Command', 'Get-Process python -ErrorAction SilentlyContinue | ForEach-Object Path'],
+                                 capture_output=True, text=True, timeout=30)
+        return sum(os.path.samefile(line, python) for line in listing.stdout.splitlines() if os.path.isfile(line))
+
+    def wait_for(done):
+        deadline = time.monotonic()+20
+        while not done(count := running()) and time.monotonic() < deadline:
+            time.sleep(.2)
+        return count
+
+    # This command waits for its input after it has started the service.
+    program = subprocess.Popen(command, cwd=folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        started = wait_for(lambda count: count >= 2)
+    finally:
+        program.terminate()
+        program.wait(timeout=10)
+        program.stdin.close()
+    left = wait_for(lambda count: count == 0)
+    if started < 2 or left:
+        raise RuntimeError(f'Ending the CLI program left {left} of its {started} Python processes')
 
 
 def smoke(prefix):
@@ -24,15 +53,19 @@ def smoke(prefix):
         # GUI-subsystem Qt applications otherwise route qCritical to the
         # debugger even when the smoke test has redirected standard error.
         environment["QT_FORCE_STDERR_LOGGING"] = "1"
-    bundled = sys.platform=='darwin' and (prefix/'DataHorizon.app/Contents/Resources/runtime/bin/python3').is_file()
+    runtime = 'DataHorizon.app/Contents/Resources/runtime/bin/python3' if sys.platform=='darwin' else 'share/datahorizon/runtime/python.exe'
+    bundled = (sys.platform=='darwin' or os.name=='nt') and (prefix/runtime).is_file()
     if bundled:
-        environment['PATH']='/usr/bin:/bin:/usr/sbin:/sbin'
+        system = environment.get('SYSTEMROOT', r'C:\Windows')
+        environment['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin' if sys.platform=='darwin' else system + r'\System32;' + system
+        if os.name == 'nt' and any(shutil.which(name, path=environment['PATH']) for name in ('python', 'python3')):
+            raise RuntimeError('The check of a bundled runtime needs a PATH without Python')
     with tempfile.TemporaryDirectory(prefix="datahorizon-install-") as temp:
         relocated=Path(temp)/"relocated"; shutil.copytree(prefix,relocated,symlinks=True)
         command=[str(relocated/relative),"--smoke-test"]
         result=subprocess.run(command,cwd=temp,env=environment,capture_output=True,text=True,timeout=30)
         if result.returncode: raise RuntimeError(f"Relocated installed application failed ({result.returncode}): {result.stdout} {result.stderr}")
-        python=str(relocated/'DataHorizon.app/Contents/Resources/runtime/bin/python3') if bundled else sys.executable
+        python=str(relocated/runtime) if bundled else sys.executable
         api=subprocess.run([python,'-I','-B',str(Path(__file__).with_name('installed_m3_m5.py')),str((relocated/service).parent.parent)],cwd=temp,env=environment,capture_output=True,text=True,timeout=30)
         if api.returncode:raise RuntimeError('Relocated SDK/service and recovery checks failed: '+api.stdout+' '+api.stderr)
         supplies = subprocess.run(
@@ -42,7 +75,7 @@ def smoke(prefix):
         if supplies.returncode:
             raise RuntimeError("Relocated Supplies interchange failed: "+supplies.stdout+" "+supplies.stderr)
         # Use the same isolated entry point even without a native CLI wrapper.
-        cli_command = ([str(relocated/'DataHorizon.app/Contents/MacOS/datahorizon-cli')] if bundled
+        cli_command = ([str(relocated/('DataHorizon.app/Contents/MacOS/datahorizon-cli' if sys.platform=='darwin' else 'bin/datahorizon-cli.exe'))] if bundled
                        else [python, '-I', '-B', str((relocated/service).with_name('launch_cli.py'))])
 
         def run_cli(*arguments, **options):
@@ -68,6 +101,17 @@ def smoke(prefix):
                 or run_cli(cli_book, 'read', 'A1')['cells'][0]['value'] != 8):
             raise RuntimeError('Installed CLI did not preserve independent workbook results')
 
+        if bundled:
+            # Programs pipe UTF-8 JSON, no matter which code page the computer has.
+            text = 'café 東京'
+            edit = json.dumps(dict(action='edit', cells=[dict(row=3, col=1, source=text)]), ensure_ascii=False).encode()
+            applied = subprocess.run([*cli_command, cli_book, 'apply'], cwd=temp, env=environment, input=edit, capture_output=True, timeout=20)
+            found = subprocess.run([*cli_command, cli_book, 'read', 'A3'], cwd=temp, env=environment, capture_output=True, timeout=20)
+            if applied.returncode or found.returncode or json.loads(found.stdout)['cells'][0]['value'] != text:
+                raise RuntimeError(f'The installed CLI changed piped text: {applied.stderr} {found.stdout} {found.stderr}')
+        if bundled and os.name == 'nt':
+            check_ended_cli([*cli_command, cli_book, 'charts', 'create'], Path(python), temp, environment)
+
         # Every process of the app must use the SQLite that the runtime carries: a script, the CLI, the service and Python workers.
         sqlite = None
         if bundled:
@@ -82,8 +126,10 @@ def smoke(prefix):
             found = dict(plain_script=script.stdout.strip(), cli=run_cli(version_book, 'direct-sql', query)['rows'][0][0],
                          service=run_cli(version_book, 'query', 'run', input=json.dumps(dict(sql=query)))['rows'][0]['values'][0],
                          python_handler=run_cli(version_book, 'read', 'B1')['cells'][0]['value'])
-            pinned = Path(__file__).resolve().parents[1]/'packaging/sqlite/macos-arm64.json'
-            sqlite = json.loads(pinned.read_text(encoding='utf-8'))['sqlite_version']
+            # The Windows runtime uses the SQLite of its archive. The macOS app has one of its own.
+            name, key = (('sqlite/macos-arm64.json', 'sqlite_version') if sys.platform=='darwin'
+                         else ('runtime-windows-x64.json', 'included_sqlite_version'))
+            sqlite = json.loads((Path(__file__).resolve().parents[1]/'packaging'/name).read_text(encoding='utf-8'))[key]
             if set(found.values()) != {sqlite}:
                 raise RuntimeError(f'The installed app does not use SQLite {sqlite} everywhere: {found}')
 
@@ -113,10 +159,27 @@ def smoke(prefix):
             interpreter.rename(held)
             try:
                 missing = subprocess.run(command, cwd=temp, env=environment, capture_output=True, text=True, timeout=10)
+                cli = subprocess.run([*cli_command, cli_book, 'read', 'A1'], cwd=temp, env=environment, capture_output=True, text=True, timeout=10)
             finally:
                 held.rename(interpreter)
             if missing.returncode != 4 or "installed Python runtime is incomplete" not in missing.stderr:
                 raise RuntimeError("Missing bundled Python did not produce an explicit runtime error")
+            if cli.returncode != 127 or not cli.stderr.strip() or cli.stdout:
+                raise RuntimeError(f"The CLI did not explain the missing bundled Python: {cli.returncode} {cli.stdout} {cli.stderr}")
+            if os.name == 'nt':
+                # Python starts, but cannot load its own library. Windows must not open a dialog that waits for somebody.
+                library = interpreter.with_name("python313.dll")
+                held = library.with_suffix(".disabled")
+                library.rename(held)
+                try:
+                    missing = subprocess.run(command, cwd=temp, env=environment, capture_output=True, text=True, timeout=10)
+                    cli = subprocess.run([*cli_command, cli_book, 'read', 'A1'], cwd=temp, env=environment, capture_output=True, text=True, timeout=10)
+                finally:
+                    held.rename(library)
+                if missing.returncode != 4 or "Check the bundled interpreter" not in missing.stderr:
+                    raise RuntimeError(f"A damaged bundled Python did not produce a runtime error: {missing.returncode} {missing.stderr}")
+                if cli.returncode != 127 or "incomplete" not in cli.stderr:
+                    raise RuntimeError(f"The CLI did not explain the damaged bundled Python: {cli.returncode} {cli.stderr}")
         launcher=relocated/service; disabled=launcher.with_name("launch.disabled")
         launcher.rename(disabled)
         try: missing=subprocess.run(command,cwd=temp,env=environment,capture_output=True,text=True,timeout=10)

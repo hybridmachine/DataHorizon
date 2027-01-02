@@ -62,7 +62,7 @@ On a headless Linux machine, run the GUI tests under `xvfb-run -a`.
 When the desktop app starts, it launches a private, authenticated localhost service with Python in isolated mode (`-I -B -X utf8`). It chooses the interpreter in this order:
 
 1. **`DATAHORIZON_PYTHON`**, if set. This overrides every other choice.
-2. **A bundled runtime** installed beside the service (`DataHorizon.app/Contents/Resources/runtime` in a runtime-staged macOS app).
+2. **A bundled runtime** installed beside the service (`DataHorizon.app/Contents/Resources/runtime` in a runtime-staged macOS app, `share\datahorizon\runtime` in a runtime-staged Windows package).
 3. **A development build** (the app runs from its `build` directory) uses the interpreter CMake found at configure time.
 4. **Any other installed build** uses `python3` from `PATH`. On Windows only, it then tries `python`.
 
@@ -180,7 +180,22 @@ cmake --install build --prefix "$PWD/build/package"
 python3 tests/package_smoke.py build/package
 ```
 
-On Windows and Linux, and on macOS unless you stage a runtime, the installed app still uses a Python 3.11+ that you install separately (see [Selecting the Python Interpreter](#selecting-the-python-interpreter)).
+On Linux, and on macOS and Windows unless you stage a runtime, the installed app still uses a Python 3.11+ that you install separately (see [Selecting the Python Interpreter](#selecting-the-python-interpreter)).
+
+### Windows: Bundled Runtime
+
+On Windows x64 you can build a package that carries its own Python 3.13.18. Download the archive that `packaging/runtime-windows-x64.json` names, then run from a PowerShell window in the repository:
+
+<!-- doc-test: skip reason="Windows packaging; needs Qt and a trusted runtime archive" -->
+```powershell
+python tools/stage_runtime.py --platform windows-x64 --archive C:\trusted\download.tar.gz --destination C:\new\runtime
+cmake -S . -B build -DCMAKE_PREFIX_PATH="C:\Qt\6.8.3\msvc2022_64" -DDATAHORIZON_RUNTIME_ROOT="C:\new\runtime" -DCMAKE_INSTALL_PREFIX="C:\new\package"
+cmake --build build --config Release --parallel
+cmake --install build --config Release
+python tests/package_smoke.py C:\new\package
+```
+
+The package then needs no other Python, and `bin\datahorizon-cli.exe` runs the [CLI](#using-the-cli-on-windows). It has no installer and is not signed.
 
 ### macOS: Bundled Runtime and Development Disk Image
 

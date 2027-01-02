@@ -45,6 +45,8 @@ Since January 2, 2027 the full tests run overnight, and not for every change.
 
 - **For a change**, run the tests that cover it: the test files of the changed modules and of their callers, and the
   Qt suites of the changed windows. Say in the pull request what ran and what did not.
+- **For one platform**, start *Development build and contracts* on your branch with `tests: short`. That is the only
+  check of the Windows package, see [Windows package](windows-distribution.md).
 - **A pull request** builds and installs the app on macOS and runs the short suites. It leaves out `desktop`, `python_workspace`,
   `chart_authoring`, `views_desktop`, `view_wizard` and `service`, which take 66 of the 69 minutes, and the Python 3.11 job.
 - **Overnight**, *Development build and contracts* runs on `main` for all platforms, and what it finds is corrected. Start it
@@ -585,8 +587,8 @@ receipt lookup. [REST lifecycle and qualification](excel-fidelity-increment-9-pl
 The install step deploys Qt and copies service sources. Use an absolute install
 prefix because Qt 6.8 deployment requires one when writing qt.conf on Linux
 and Windows. The default preview requires a separately installed Python.
-See the [macOS distribution notes](macos-distribution.md) for the optional
-bundled runtime. Local installation checks leave release signing,
+See the [macOS](macos-distribution.md) and [Windows](windows-distribution.md) notes
+for the optional bundled runtime. Local installation checks leave release signing,
 notarization and clean-machine testing open. All original components use
 [GPL-3.0-only](../../LICENSES.md).
 The optional native capture experiment has a separate pinned test dependency;

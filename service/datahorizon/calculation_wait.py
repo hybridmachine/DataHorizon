@@ -10,7 +10,7 @@ from .calculation_store import CalculationStore
 from .engine import EVALUATED, EngineError, Workbook, _reserve_destination, typed
 from .formula import FormulaError, MAX_COLS, MAX_ROWS
 from .formulas.errors import UNMAINTAINED_MESSAGE, without_frames
-from .private_copy import Clock, Moved, copy_limit, copy_pages, copy_timeout, left_by_a_dead_writer
+from .private_copy import Clock, Moved, copy_limit, copy_pages, copy_timeout, left_by_a_dead_writer, stored_bytes
 
 PRIORITIZE_TILE_CELLS = 4_096
 PRIORITIZE_SCOPE_LIMIT = 10_000
@@ -545,7 +545,7 @@ def wait_before_readonly_snapshot(
     tries = 1
     if copy_to is not None:
         book.verify_file()
-        size = book.path.stat().st_size
+        size = stored_bytes(book.path)
         copying = Clock(copy_limit(size))
     while snapshot is None:
         waiting = dict(

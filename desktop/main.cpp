@@ -8,8 +8,15 @@
 #include <QTimer>
 #include "relationalsmoke.h"
 #include "englishplurals.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 int main(int argc, char **argv) {
+#ifdef Q_OS_WIN
+    // The service inherits this. Otherwise Windows shows a dialog of its own and waits when a DLL of Python is missing.
+    SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+#endif
     QApplication app(argc, argv);
     installEnglishPlurals(&app);
     app.setOrganizationName("DataHorizon"); app.setApplicationName("DataHorizon"); app.setApplicationVersion("0.1.0");

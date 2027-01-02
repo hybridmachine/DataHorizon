@@ -42,6 +42,7 @@ def install():
         raise _refuse(f'must be {named} and is missing')
     # Only an installed app gets here, so other programs do not pay for these imports.
     import hashlib
+    import importlib.machinery
     import importlib.util
     import json
     path = os.path.join(folder, '_sqlite3.so')
@@ -57,7 +58,8 @@ def install():
         raise _refuse('differs from its manifest')
     module = sys.modules.get('_sqlite3')
     if module is None:
-        spec = importlib.util.spec_from_file_location('_sqlite3', path)
+        # With its loader named, a file name that is unusual on this platform is an ImportError like any other bad file.
+        spec = importlib.util.spec_from_file_location('_sqlite3', path, loader=importlib.machinery.ExtensionFileLoader('_sqlite3', path))
         try:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)

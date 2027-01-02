@@ -395,6 +395,8 @@ class ReadTests(ReadCase):
         self.jobs.max_views = 2
         first, second = self.open("Lines"), self.open("Sums")
         self.jobs.access(first)
+        # The clock of Windows can stand still for 16 ms. The order of the looks counts, not their times.
+        self.jobs.entries[first]["finished"] = self.jobs.entries[second]["finished"]
         third = self.open("Lines")
         self.assertEqual(len(self.rows(first)) + len(self.rows(third)), 6)
         self.fails("JOB_NOT_FOUND", self.jobs.access, second)

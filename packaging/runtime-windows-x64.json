@@ -1,0 +1,13 @@
+{
+  "platform": "windows-x64",
+  "python_version": "3.13.18",
+  "included_sqlite_version": "3.53.1",
+  "release": "20261026",
+  "distribution": "Astral python-build-standalone install_only_stripped (GIL enabled, without debug symbols)",
+  "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.13.18%2B20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+  "sha256": "7369f7a35f261222a6ac8b3a87c1c88eeebee8af945d85346202591a64038dd3",
+  "source": "https://github.com/astral-sh/python-build-standalone/tree/20261026",
+  "documentation": "https://docs.astral.sh/python-build-standalone/distributions/",
+  "provenance_archive_sha256": "cc35b06b48ae8f854a49c7be3b0cbebf6f822d965ffe0662ccff4713d20f3157",
+  "provenance_archive_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.13.18%2B20261026-x86_64-pc-windows-msvc-pgo-full.tar.zst"
+}

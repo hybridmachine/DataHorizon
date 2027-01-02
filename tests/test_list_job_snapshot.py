@@ -336,8 +336,8 @@ class CopyTests(CopyCase):
                         with book.lock:
                             state = book.state()
                             jobs, request = self.prepare(book, c2=2)
+                            seen.clear()
                             jobs.start('list', request)
-                        seen.clear()
                         self.finish(jobs)
                         with jobs.journal('list') as (_, meta):
                             pass
@@ -372,6 +372,22 @@ class LimitTests(CopyCase):
             # Checking the copy has what is left of that time, and not the 5 seconds of any other opening.
             self.assertEqual(len(left), 1)
             self.assertGreater(left[0], 6)
+
+    def test_pages_that_only_a_wal_file_holds_count_too(self):
+        with self.workbook() as book:
+            limit = self.patch(calculation_wait, 'copy_limit', wraps=calculation_wait.copy_limit)
+            with closing(sqlite3.connect(book.path, isolation_level=None)) as other:
+                other.execute('PRAGMA journal_mode=WAL').fetchall()
+                other.execute('PRAGMA wal_autocheckpoint=0').fetchall()
+                size = book.path.stat().st_size
+                other.execute("UPDATE cells SET source='x' || source || hex(zeroblob(2000))")
+                self.assertEqual(book.path.stat().st_size, size)
+                book.refresh()
+                meta = self.run_job(book)[0]
+                self.assertEqual(meta['status'], 'completed', meta)
+                wal = Path(f'{book.path}-wal').stat().st_size
+            self.assertGreater(wal, size)
+            limit.assert_called_once_with(size + wal)
 
     def test_too_little_time_says_what_was_too_large_and_how_long_it_took(self):
         real = engine.check_integrity
