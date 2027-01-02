@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 from .engine import EngineError,encoded,require,integer,boolean,sql_deadline
-from .private_copy import COPY_PAGES,COPY_RATE,COPY_SECONDS,Clock,Moved,copy_limit,copy_pages,copy_timeout,left_by_a_dead_writer,stored_bytes,written
+from .private_copy import COPY_PAGES,COPY_RATE,COPY_SECONDS,Clock,Moved,copy_limit,copy_pages,copy_timeout,left_by_a_dead_writer,refreshed,stored_bytes,written
 from .relational import tables
 from .query_sql import bindings,authorize,configure,execute,scalar
 from .query_storage import create
@@ -446,11 +446,13 @@ class QueryJobs:
                 return self._view(job_id,entry)
         from .view_reads import freshness
         with self.book.lock:
-            error=None
-            try:self.book.refresh()
+            error=held=None
+            try:held=refreshed(self.book)
             except EngineError as failure:error=failure.body
             with self.lock:
                 self._expire();entry=self.entries.get(job_id);require(entry is not None,'JOB_NOT_FOUND','Query job expired or is unavailable after restart',404)
+                if entry['status']!='completed' and error is None:return self._view(job_id,entry)
+                if held is not None:raise held  # Nobody can tell now whether the result is current.
                 response=self._view(job_id,entry)
                 if entry['reads'] is not None and error is None:
                     if response['status']=='completed':why=self._outdated(entry);response.update(freshness=freshness(why),out_of_date=why);entry['finished']=time.monotonic();entry['used']=next(self.uses)

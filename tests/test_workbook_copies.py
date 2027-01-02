@@ -516,9 +516,30 @@ class ChangedResultTests(CopyCase):
             self.assertIsNot(self.book.data_marks, marks)
             self.assertIsNone(self.book.arrays_known)
 
+    def test_a_running_job_answers_while_another_program_writes_for_long(self):
+        self.wide()
+        reached, go = self.hold()
+        job, state = self.sql(), self.book.state()
+        self.assertTrue(reached.wait(20))
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as other:
+            other.execute("BEGIN EXCLUSIVE")
+            status = self.jobs.access(job)
+            self.assertEqual((status["status"], status["state"]), ("running", state))
+            self.assertNotIn("error", status)
+            other.execute("ROLLBACK")
+            go.set()
+            self.finish(job)
+            # Nobody can tell whether a finished result is current before the other program is done.
+            other.execute("BEGIN EXCLUSIVE")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                self.jobs.access(job)
+            other.execute("ROLLBACK")
+        self.assertEqual(self.jobs.access(job)["status"], "completed")
+
     def test_a_program_that_dies_while_it_writes_does_no_harm(self):
         self.wide(200)
         writer = ("import os,sqlite3,sys\ndb=sqlite3.connect(sys.argv[1],isolation_level=None,timeout=20)\ndb.execute('PRAGMA cache_size=5')\n"
+                  "db.execute('PRAGMA synchronous=OFF')\n"  # It writes in many steps. On a slow disk the copy would wait too long for it.
                   "db.execute('BEGIN IMMEDIATE')\ndb.execute(\"UPDATE cells SET source='999'||source\")\nos._exit(1)")
         journal = query_jobs.Path(str(self.path) + "-journal")
 

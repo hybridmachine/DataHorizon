@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Chart resolve and render jobs over the in-process REST dispatch."""
 
+from contextlib import closing
 import pathlib
+import sqlite3
 import tempfile
 import threading
 import time
@@ -193,6 +195,29 @@ class ChartJobTests(unittest.TestCase):
             jobs.close()
             self.assertFalse(entry["worker"].is_alive())
             self.assertEqual(entry["status"], "cancelled")
+
+    def test_another_program_that_writes_hides_only_finished_results(self):
+        entered, resume, read = threading.Event(), threading.Event(), Workbook.read
+
+        def delayed(book, *args, **kwargs):
+            if book.readonly:
+                entered.set()
+                resume.wait(20)
+            return read(book, *args, **kwargs)
+
+        with closing(sqlite3.connect(self.book.path, isolation_level=None)) as other, patch.object(Workbook, "read", delayed):
+            job = self.start("render")
+            self.assertTrue(entered.wait(10))
+            other.execute("BEGIN EXCLUSIVE")
+            self.assertEqual(self.get(job)["status"], "running")
+            other.execute("ROLLBACK")
+            resume.set()
+            self.assertEqual(self.wait(job)["status"], "completed")
+            other.execute("BEGIN EXCLUSIVE")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                self.get(job)
+            self.assertEqual(self.act(job, "release"), {"released": True, "job_id": job["job_id"]})
+            other.execute("ROLLBACK")
 
     def test_cancel_and_release(self):
         entered, resume, read = threading.Event(), threading.Event(), Workbook.read

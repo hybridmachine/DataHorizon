@@ -45,6 +45,16 @@ def busy(error):
     return getattr(error,'sqlite_errorcode',0)&255 in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED)
 
 
+def refreshed(book):
+    """Refresh the workbook for an answer about a job. Return the error when another program writes at this moment.
+
+    A job that still runs has an answer without the workbook. Only an answer that depends on it raises the error."""
+    try:book.refresh()
+    except sqlite3.OperationalError as error:
+        if not busy(error):raise
+        return error
+
+
 def left_by_a_dead_writer(error):
     """A program died while it wrote. Only a connection that can write puts the file in order."""
     return getattr(error,'sqlite_errorcode',0)==sqlite3.SQLITE_READONLY_ROLLBACK

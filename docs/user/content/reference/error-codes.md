@@ -44,7 +44,7 @@ Any error from a submitted write, including validation failures such as `STALE_S
 | `READ_ONLY` | 403 | rejected | The workbook was opened read-only. | Reopen it for editing. |
 | `WORKBOOK_LIMIT` | 409 | rejected | The service already has 8 workbooks open. | Close workbooks you no longer need. |
 | `HANDLE_LIMIT` | 409 | rejected | The service already has 128 handles open. | Close unused handles. |
-| `STORAGE_ERROR` | 409 | rejected | The operating system or SQLite reported an error, for example the file already exists on `create`, the folder does not exist, permission was denied, or the disk is full. | Read `message`, fix the file system problem, and retry. |
+| `STORAGE_ERROR` | 409 | rejected | The operating system or SQLite reported an error, for example the file already exists on `create`, the folder does not exist, permission was denied, the disk is full, or another program is writing to the workbook (`database is locked`). | Read `message`, fix the file system problem, and retry. When the workbook is locked, retry after the other program is done. The status of a running query, calculation or chart job stays available meanwhile. |
 | `SERVICE_STOPPING` | 503 | rejected | The service is shutting down. | Start the service again. |
 | `SERVICE_BUSY` | 503 | unknown | The service had no free request slot, or could not start a background edit. | Reconcile any pending `operation_id`, then retry. |
 | `REQUEST_LIMIT` | 413 | rejected | The JSON body is larger than 4 MiB, or an upload is larger than 48 MiB. | Split the request, or use a staged upload or operation job. |

@@ -7,6 +7,7 @@ from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_sna
 from .engine import EngineError,encoded,require,rectangle,stored_item,typed,MAX_CELLS
 from .formula import FormulaError
 from .jobs import PreparationJobs
+from .private_copy import refreshed
 from .temporal import utc_clock
 
 
@@ -117,15 +118,16 @@ class CalculationJobs:
                 response['calculation']=response['result']['calculation'] if response['status']=='completed' else response['status']
                 return response
         with self.book.lock:
-            self.book.refresh()
+            held=refreshed(self.book)
             with self.jobs.lock:
                 response=self.jobs.access(job_id,action)
                 if action=='release':self.metadata.pop(job_id,None);return response
                 metadata=dict(self.metadata[job_id])
-            current=metadata['state']==self.book.state() and metadata['generation']==self.generations[metadata['stream_id']]
             changed=response['status']=='failed' and response.get('error',{}).get('code')=='STALE_STATE'
-            if not current and (response['status']=='completed' or changed):
-                response.pop('result',None);response['status']='stale'
+            if response['status']=='completed' or changed:
+                if held is not None:raise held  # Nobody can tell now whether the result is current.
+                if metadata['state']!=self.book.state() or metadata['generation']!=self.generations[metadata['stream_id']]:
+                    response.pop('result',None);response['status']='stale'
             response.update({k:v for k,v in metadata.items() if k!='fingerprint'})
             response['calculation']=response['result']['calculation'] if response['status']=='completed' else 'pending' if response['status']=='running' else response['status']
             return response

@@ -9,6 +9,7 @@ from . import chart_render, chart_resolve, chart_sources, charts
 from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
 from .engine import EngineError, require
 from .jobs import PreparationJobs
+from .private_copy import refreshed
 from .temporal import utc_clock
 
 JOB_SECONDS = 30
@@ -157,7 +158,7 @@ class ChartJobs:
 
     def access(self, job_id, action=None):
         with self.book.lock:
-            self.book.refresh()
+            held = refreshed(self.book)
             response = self.jobs.access(job_id, action)
             if action == "release":
                 self.metadata.pop(job_id, None)
@@ -167,11 +168,13 @@ class ChartJobs:
                 raise EngineError("JOB_NOT_FOUND", "Chart job expired or is unavailable", 404)
             # A job that saw the workbook change part way through fails with STALE_STATE; once the
             # workbook has moved on, that job is stale too.
-            moved = metadata["state"] != self.book.state()
             changed = response["status"] == "failed" and response["error"]["code"] == "STALE_STATE"
-            if moved and (response["status"] == "completed" or changed):
-                response.pop("result", None)
-                response["status"] = "stale"
+            if response["status"] == "completed" or changed:
+                if held is not None:
+                    raise held  # Nobody can tell now whether the result is current.
+                if metadata["state"] != self.book.state():
+                    response.pop("result", None)
+                    response["status"] = "stale"
             response.update(metadata)
             return response
 

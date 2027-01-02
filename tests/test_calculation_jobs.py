@@ -47,6 +47,19 @@ class CalculationJobTests(unittest.TestCase):
         self.assertEqual(job['status'],'stale');self.assertNotIn('result',job)
         self.assertEqual(self.book.read('Sheet1',dict(r1=2,r2=2))['cells'][0]['value'],18)
 
+    def test_another_program_that_writes_hides_only_finished_results(self):
+        entered=threading.Event();resume=threading.Event();read=Workbook.read
+        def delayed(book,*args,**kwargs):
+            if book.readonly:entered.set();resume.wait(20)
+            return read(book,*args,**kwargs)
+        with closing(sqlite3.connect(self.book.path,isolation_level=None)) as other,patch.object(Workbook,'read',delayed):
+            job=self.start();self.assertTrue(entered.wait(10))
+            other.execute('BEGIN EXCLUSIVE');status=self.jobs.access(job['job_id']);self.assertEqual((status['status'],status['calculation']),('running','pending'));other.execute('ROLLBACK')
+            resume.set();self.assertEqual(self.terminal(job)['status'],'completed')
+            other.execute('BEGIN EXCLUSIVE')
+            with self.assertRaisesRegex(sqlite3.OperationalError,'locked'):self.jobs.access(job['job_id'])
+            self.assertTrue(self.jobs.access(job['job_id'],'release')['released']);other.execute('ROLLBACK')
+
     def test_cancellation_before_publication(self):
         entered=threading.Event();resume=threading.Event();read=Workbook.read
         def delayed(book,*args,**kwargs):
