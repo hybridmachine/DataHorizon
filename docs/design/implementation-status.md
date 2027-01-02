@@ -4,6 +4,18 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## January 2, 2027 programs of a stopped Python worker
+
+Workbook code can start other programs. Two cases left them running after their worker was stopped (#216). Both are corrected for handlers, macros and rules.
+
+- **Windows.** A worker now puts itself into a [job object](https://learn.microsoft.com/windows/win32/procthread/job-objects) before any workbook code runs. Its programs join that job. When the worker is stopped or crashes, Windows stops them as well. macOS and Linux already did this with process groups.
+- **A service that was killed during a call, on every platform.** The worker notices it at its next message, even if the code catches the error. It then stops its programs and itself. Before, it ended and left them.
+
+As before, programs keep running when the code returned or raised its own exception. The worker leaves them out of the job just before it reports that. If the report arrives after the time limit, the operation fails and, on Windows only, the programs keep running.
+
+**Verification.** `test_worker_isolation` now runs on Windows too, and has new tests for rejected `ctx` calls, a service that is gone, and a program that leaves the job. They passed on Linux, and with Python 3.13 and 3.11 for Windows under Wine 9. Each new rule was taken out once, and the tests then failed. The 102 other test files that mention handlers, macros or rules passed on Linux (1,638 tests). Real Windows and macOS follow with the next full run.
+**Cost on Windows:** the worker has to load `ctypes`, which took about 70 ms under Wine, where one edit with a handler takes about 1.6 s. It was not measured on real Windows.
+
 ## January 2, 2027 Save a copy of large workbooks
 
 **Save a copy** had 5 seconds, whatever the size, and held the workbook during that time. On a slow disk a large workbook could never be copied, and edits by other programs waited.

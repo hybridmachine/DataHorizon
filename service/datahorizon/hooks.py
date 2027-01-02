@@ -54,10 +54,14 @@ def prepare_worker():
     """Set up a new worker process before any workbook code or handler runs.
 
     The token belongs to a service the user connects to, so workbook code must not see it. On POSIX the worker
-    leads its own process group, so stopping it also stops the programs it started. This is not a sandbox.
+    leads its own process group, and on Windows it has its own job, so stopping it also stops the programs it
+    started. This is not a sandbox.
     """
     os.environ.pop('DATAHORIZON_TOKEN',None)
     if os.name=='posix':os.setsid()
+    elif os.name=='nt':
+        from . import windows_job
+        windows_job.enter()
 
 
 def _signal_group(pid,number):
@@ -67,7 +71,10 @@ def _signal_group(pid,number):
 
 
 def stop_worker(process,*,finished=False):
-    """End and reap a worker. Programs it started end with it, unless it finished and reported its result."""
+    """End and reap a worker. Programs it started end with it, unless it finished and reported its result.
+
+    On Windows the worker's own job does that. See report().
+    """
     if process.pid is None:return
     # Signal the group before reaping the worker, so its process ID still belongs to it.
     group=os.name=='posix' and not finished
@@ -83,9 +90,30 @@ def stop_worker(process,*,finished=False):
 
 
 def worker_expired():
-    """Watchdog action inside a worker that outlived its budget, for example because the service is gone."""
+    """End this worker and its programs, because it outlived its budget or because the service is gone."""
     if os.name=='posix' and os.getpgrp()==os.getpid():os.killpg(os.getpid(),signal.SIGKILL)
+    if os.name=='nt':
+        from . import windows_job
+        windows_job.stop_programs_at_exit(True)
     os._exit(124)
+
+
+def tell(pipe,message):
+    """Send a message of the worker itself. The service reads until the worker is gone, so a closed pipe means that it was
+    killed. Nobody else would then stop the worker's programs."""
+    try:_send(pipe,message)
+    except OSError:worker_expired()
+
+
+def report(pipe,message):
+    """Send the worker's last message. The programs it started may outlive it from now on.
+
+    On POSIX the service decides that when it has the message. On Windows the worker has to, before the service can stop it.
+    """
+    if os.name=='nt':
+        from . import windows_job
+        windows_job.stop_programs_at_exit(False)
+    tell(pipe,message)
 
 
 def stop_watchdog(watchdog):
@@ -181,12 +209,12 @@ def _worker(pipe, path, changes, operation, event='on_change'):
         try:
             module = runpy.run_path(path)
             module[event](BrokerContext(pipe,operation), changes)
-            _send(pipe,{"method": "done"})
+            report(pipe,{"method": "done"})
         except BaseException:
             try:
-                _send(pipe,{"method": "failed", "error": traceback.format_exc(limit=8)+logs.text})
-            except (OSError,ValueError,HookFailure):
-                pass  # Parent timeout/closed channel still fails the operation.
+                report(pipe,{"method": "failed", "error": traceback.format_exc(limit=8)+logs.text})
+            except (ValueError,HookFailure):
+                pass  # The service still fails the operation, because the worker ends without a result.
         finally:
             try:stop_watchdog(watchdog)
             finally:pipe.close()

@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 import types
-from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,stop_watchdog,stop_worker,worker_expired
+from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,report,stop_watchdog,stop_worker,tell,worker_expired
 
 
 class _WorkbookModuleLoader(importlib.abc.Loader):
@@ -93,11 +93,11 @@ def _worker(pipe,source,module_name,name,arguments,operation,workbook_modules=No
                 namespace=_load(source,module_name)
                 result=namespace[name](BrokerContext(pipe,operation),**arguments)
             except BaseException:
-                _send(pipe,dict(method='failed',code='MACRO_FAILED',error=tail(traceback.format_exc(limit=8))))
+                report(pipe,dict(method='failed',code='MACRO_FAILED',error=tail(traceback.format_exc(limit=8))))
             else:
-                try:_send(pipe,dict(method='done',result=result))
+                try:report(pipe,dict(method='done',result=result))
                 except (ValueError,TypeError,OverflowError,HookFailure):
-                    _send(pipe,dict(method='failed',code='MACRO_RESULT',error='Macro result is not bounded finite JSON'))
+                    report(pipe,dict(method='failed',code='MACRO_RESULT',error='Macro result is not bounded finite JSON'))
     finally:
         try:stop_watchdog(watchdog)
         finally:pipe.close()
@@ -193,7 +193,7 @@ def _binding_worker(pipe,calls,operation,workbook_modules=None):
             def summary(error):return tail(''.join(traceback.format_exception_only(type(error),error)).strip())
             for index,call in enumerate(calls):
                 # Name the binding before any of its code runs so a hang or crash is attributable.
-                _send(pipe,dict(starting=index))
+                tell(pipe,dict(starting=index))
                 name=call['module_name']
                 if name not in namespaces and name not in load_errors:
                     try:namespaces[name]=_load(call['source'],name,'__datahorizon_workbook_'+name+'__')
@@ -202,14 +202,14 @@ def _binding_worker(pipe,calls,operation,workbook_modules=None):
                     # Module code that fails at import never received a ctx, so it made no edits.
                     error,trace=load_errors[name]
                     if not call['required']:
-                        _send(pipe,dict(skipped=index,error=error));continue
-                    _send(pipe,dict(method='failed',code='BINDING_UNAVAILABLE',error=error,traceback=trace,logs=output.text))
+                        tell(pipe,dict(skipped=index,error=error));continue
+                    report(pipe,dict(method='failed',code='BINDING_UNAVAILABLE',error=error,traceback=trace,logs=output.text))
                     return
                 try:namespaces[name][call['function']](BrokerContext(pipe,operation),call['changes'])
                 except BaseException as error:
-                    _send(pipe,dict(method='failed',code='BINDING_FAILED',error=summary(error),traceback=tail(traceback.format_exc(limit=8)),logs=output.text))
+                    report(pipe,dict(method='failed',code='BINDING_FAILED',error=summary(error),traceback=tail(traceback.format_exc(limit=8)),logs=output.text))
                     return
-            _send(pipe,dict(method='done'))
+            report(pipe,dict(method='done'))
     finally:
         try:stop_watchdog(watchdog)
         finally:pipe.close()

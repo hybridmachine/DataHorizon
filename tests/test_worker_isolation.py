@@ -5,13 +5,14 @@ import multiprocessing
 import os
 from pathlib import Path
 import signal
+import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 import uuid
 
-from datahorizon import hooks
+from datahorizon import hooks, macro_runtime
 from datahorizon.engine import EngineError, Workbook
 from datahorizon.workbook_code import activation, fingerprint
 
@@ -21,8 +22,8 @@ POSIX_ONLY = unittest.skipUnless(os.name == 'posix', 'process groups are POSIX o
 # Starts a program that outlives the test unless something stops it, and records its process ID.
 START = '''
 import os, subprocess, threading, time
-def start(command=('/bin/sleep', '60')):
-    program = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def start(command={command!r}, **options):
+    program = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
     with open({pid!r}, 'w') as file:
         file.write(str(program.pid))
 '''
@@ -56,6 +57,16 @@ def run(kind, folder, body, preamble=''):
 
 
 def running(pid):
+    if os.name == 'nt':  # os.kill(pid, 0) would send Ctrl+C there.
+        import _winapi
+        try:
+            handle = _winapi.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        except OSError:
+            return False
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -93,16 +104,16 @@ class WorkerIsolationTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = temp.name
         self.pid_file = Path(temp.name) / 'program.pid'
-        self.start = START.format(pid=str(self.pid_file))
+        command = ('/bin/sleep', '60') if os.name == 'posix' else (sys.executable, '-c', 'import time; time.sleep(60)')
+        self.start = START.format(pid=str(self.pid_file), command=command)
 
     def program(self):
         """The process ID the worker recorded. The program is always stopped after the test."""
         pid = int(self.pid_file.read_text())
         self.pid_file.unlink()
-        self.addCleanup(lambda: running(pid) and os.kill(pid, signal.SIGKILL))
+        self.addCleanup(lambda: running(pid) and os.kill(pid, getattr(signal, 'SIGKILL', signal.SIGTERM)))
         return pid
 
-    @POSIX_ONLY
     def test_timeout_stops_programs_the_worker_started(self):
         for kind in KINDS:
             with self.subTest(kind=kind):
@@ -110,7 +121,6 @@ class WorkerIsolationTests(unittest.TestCase):
                 self.assertTrue(gone(self.program()), 'the program is still running')
                 self.assertEqual(result['outcome'], 'rolled_back', result)
 
-    @POSIX_ONLY
     def test_crash_stops_programs_the_worker_started(self):
         for kind in KINDS:
             with self.subTest(kind=kind):
@@ -124,14 +134,13 @@ class WorkerIsolationTests(unittest.TestCase):
         run('handler', self.folder, body, self.start)
         self.assertTrue(gone(self.program()), 'the program is still running')
 
-    @POSIX_ONLY
     def test_finished_worker_leaves_its_program_running(self):
         # The second worker reports success but is slow to exit, so the service has to stop it.
-        for ending in ('', 'threading.Thread(target=time.sleep, args=(20,)).start()'):
+        for ending in ('', 'raise ValueError()', 'threading.Thread(target=time.sleep, args=(20,)).start()'):
             for kind in KINDS:
                 with self.subTest(kind=kind, ending=ending):
                     result = run(kind, self.folder, 'start()\n' + ending, self.start)
-                    self.assertEqual(result['outcome'], 'committed', result)
+                    self.assertEqual(result['outcome'], 'rolled_back' if 'raise' in ending else 'committed', result)
                     self.assertFalse(gone(self.program(), .3), 'the program was stopped')
 
     @POSIX_ONLY
@@ -149,14 +158,58 @@ class WorkerIsolationTests(unittest.TestCase):
         self.assertFalse(process.is_alive())
         process.close()
 
-    @POSIX_ONLY
     def test_expired_worker_stops_its_programs(self):
         process = multiprocessing.get_context('spawn').Process(target=expiring_worker, args=(self.start,), daemon=True)
         process.start()
         process.join(10)
-        self.assertEqual(process.exitcode, -signal.SIGKILL)
+        self.assertEqual(process.exitcode, -signal.SIGKILL if os.name == 'posix' else 124)
         self.assertTrue(gone(self.program()), 'the program is still running')
         process.close()
+
+    def test_rejected_call_stops_programs_the_worker_started(self):
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                result = run(kind, self.folder, "start()\ntry: ctx.value('no reference')\nexcept RuntimeError: pass", self.start)
+                self.assertTrue(gone(self.program()), 'the program is still running')
+                self.assertEqual(result['outcome'], 'rolled_back', result)
+
+    def test_worker_stops_its_programs_when_the_service_is_gone(self):
+        """The service was killed, so nobody stops the worker. It notices that at its next message."""
+        for kind in KINDS:
+            for ending in ('', '\n    except (EOFError, OSError): pass'):  # The code gives up, or goes on and returns.
+                with self.subTest(kind=kind, caught=bool(ending)):
+                    call = "    ctx.value('A1')" if not ending else "    try: ctx.value('A1')" + ending
+                    source = self.start + '\ndef on_change(ctx, *changes):\n    start()\n' + call + '\n'
+                    context = multiprocessing.get_context('spawn')
+                    parent, child = context.Pipe()
+                    if kind == 'handler':
+                        handler = Path(self.folder) / 'gone.py'
+                        handler.write_text(source, encoding='utf-8')
+                        target, arguments = hooks._worker, (str(handler), [], 'operation')
+                    elif kind == 'macro':
+                        target, arguments = macro_runtime._worker, (source, 'example', 'on_change', {}, 'operation')
+                    else:
+                        call = dict(module_name='example', source=source, function='on_change', changes=[], required=True)
+                        target, arguments = macro_runtime._binding_worker, ([call], 'operation')
+                    process = context.Process(target=target, args=(child, *arguments), daemon=True)
+                    process.start()
+                    child.close()
+                    with closing(parent):
+                        message = {}
+                        while message.get('method') != 'value':
+                            self.assertTrue(parent.poll(10))
+                            message = hooks._receive(parent)
+                        program = self.program()
+                        self.assertTrue(running(program))
+                    self.assertTrue(gone(program), 'the program is still running')
+                    process.join(10)
+                    self.assertEqual(process.exitcode, -signal.SIGKILL if os.name == 'posix' else 124)
+                    process.close()
+
+    @unittest.skipUnless(os.name == 'nt', 'jobs are for Windows only')
+    def test_program_can_leave_the_job_of_the_worker(self):
+        run('handler', self.folder, 'start(creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)\nwhile True: pass', self.start)
+        self.assertFalse(gone(self.program(), .5), 'the program was stopped')
 
     def test_service_token_is_not_visible(self):
         for kind in KINDS:
