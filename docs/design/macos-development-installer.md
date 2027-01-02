@@ -105,5 +105,12 @@ system-only PATH.
 python3 tools/macos_candidate.py verify --source . --artifacts /new/artifacts --output /new/candidate
 ```
 
+Before a public delivery, check that the sources named in `SOURCES.md` are still
+there and unchanged. This needs open internet access:
+
+```sh
+python3 tools/check_sources.py --source .
+```
+
 `signed.json` and `verified.json` record the results. Both run on a development
 Mac, so they do not replace clean-machine installation.

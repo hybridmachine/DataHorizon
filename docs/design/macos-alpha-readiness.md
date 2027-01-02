@@ -6,6 +6,12 @@ each answer different questions. None establishes clean installation, actual
 keyboard use or VoiceOver announcements. Windows and Linux desktop acceptance
 remain separate. No release is published by this review.
 
+**Updated January 2, 2027.** The images reviewed below are out of date. The
+application now has features, limits and a SQLite version that they lack. Build a
+new image for [#207](https://github.com/hybridmachine/DataHorizon/issues/207), and
+repeat the checks on it. [What changed](#changes-since-the-reviewed-images) lists
+what to test there. No result on this page describes that new image.
+
 ## Development candidate reviewed
 
 The [development manifest](evidence/macos-preview-v17.json) identifies
@@ -40,8 +46,18 @@ which links to Qt, CPython, the runtime's build scripts, the ten libraries built
 into the runtime and the chart font. The versions match those the pinned runtime
 reports. The itcl and thread libraries are built from the Tcl archive. On
 December 23, 2026 all 14 linked archives matched their recorded SHA-256 values,
-and both pinned Git commits existed. DataHorizon keeps no copies of them. Repeat
-the check before each public delivery. A different checksum stops the release.
+and both pinned Git commits existed. DataHorizon keeps no copies of them. Since
+then the list also has the SQLite 3.55.0 of the application. Repeat the check
+before each public delivery, with open internet access:
+
+```bash
+python3 tools/check_sources.py
+```
+
+It reads the archives without saving them and ends with an error unless every
+source is the same. On January 2, 2027 eight of the 15 archives matched. The
+other seven and the two commits were not checked, because that computer could not
+reach their hosts. A different checksum stops the release.
 Replace a dead link with a source that has the same checksum. The owner makes the final licensing decision.
 
 ## Scope and evidence
@@ -79,6 +95,36 @@ and the keyboard and VoiceOver steps for [#203](https://github.com/hybridmachine
 | 18 History | [Supplies](../../tests/qualify_supplies_interchange.py) checks Undo and Redo. Engine tests cover bounded history and rollback. | History is limited. External effects are irreversible through workbook Undo. |
 | 19 Export | Supplies checks CSV, XLSX and ODS. Protected destination tests cover aliases, failed writes and digest mismatch. | Check loss reports before sharing. Vendor visual inspection remains incomplete. |
 | 20 Rules | `managedRequiredHook` and [recovery tests](../../tests/test_failure_recovery_clients.py) cover rejection, rollback and direct edits. | Verify rejected drafts and post-commit warnings using physical controls and speech. |
+
+The table predates these features. Map them to results from the new image too:
+
+| Added since | Automated checks | Check on the new image |
+| --- | --- | --- |
+| Live views of sheet data, their grid, charts and exports | `views_desktop`, [view tests](../../tests/test_saved_views.py) | Save a view, change a cell it reads, and look at the view again. |
+| The wizard that builds a view in steps | `view_wizard` | Join two sheets with pointer and keyboard, and with VoiceOver. |
+| Keys as in Excel | `excel_shortcuts` | Try the [listed keys](excel-shortcut-audit.md) on a physical keyboard, also one that is not US English. |
+| File ▸ Open Recent | `recent_workbooks` | Relaunch, open a recent file, and try one that was moved. |
+| SQLite 3.55.0 of the application | Package check, `test_sqlite_runtime` | Repeat the [capacity limits](https://github.com/hybridmachine/DataHorizon/issues/205). |
+
+## Changes since the reviewed images
+
+Draft text for testers who used an earlier image:
+
+- **Ask questions of your sheets with SQL.** Save the answer as a live view, which
+  follows the sheet when its data changes. A wizard can build the view in steps,
+  and shows the SQL. Chart or export a view from its own tab.
+- **More keys work as in Excel**, for example `⌘T` for a table. Some old keys
+  changed: `⌘R` only fills to the right, and refresh is `F5`.
+- **Open Recent** in the File menu lists the last five workbooks.
+- **Large workbooks wait less.** Sorting, filtering, searching and queries no
+  longer hold up your edits. Editing meanwhile ends such a job. Start it again.
+- **The file format changes with the first sheet source or view.** That workbook
+  moves to format version 18, and older images cannot open it. Keep a copy before
+  you try this. Undo does not take the upgrade back.
+- **Very deep queries can fail.** The SQLite of the application refuses subqueries
+  nested 100 deep and chains of 99 `WITH` queries.
+- **Third-party source is linked** in `SOURCES.md` and no longer part of the
+  download.
 
 ## Notes for preview testers
 
