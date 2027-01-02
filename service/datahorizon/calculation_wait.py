@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Wait-before-pin coordinator and stored-value readers for calculation consumers."""
 
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
+import sqlite3
 import time
 
 from .calculation_store import CalculationStore
-from .engine import EVALUATED, EngineError, Workbook, typed
+from .engine import EVALUATED, EngineError, Workbook, _reserve_destination, typed
 from .formula import FormulaError, MAX_COLS, MAX_ROWS
 from .formulas.errors import UNMAINTAINED_MESSAGE, without_frames
+from .private_copy import Clock, Moved, copy_limit, copy_pages, copy_timeout, left_by_a_dead_writer
 
 PRIORITIZE_TILE_CELLS = 4_096
 PRIORITIZE_SCOPE_LIMIT = 10_000
@@ -431,6 +433,96 @@ def _remove_copy(path):
         Path(str(path) + suffix).unlink(missing_ok=True)
 
 
+def _pin_locked(book, scope, *, deadline, expected_state, stale_message, pending_message):
+    """Look at the workbook, which the caller has locked.
+
+    Return ``(session_snap, unserved_snap, use_main_store, state, worker_idle)``, or None while ``scope`` is still calculated."""
+    book.refresh(deadline=max(deadline, time.monotonic() + 2))
+    state = book.state()
+    if expected_state is not None and state != expected_state:
+        raise EngineError("STALE_STATE", stale_message or "Workbook changed; refresh and try again", 409)
+    rects = scope(book) if callable(scope) else scope
+    worker_idle = False
+    if book.worker is not None:
+        resolved = scope_resolved_locked(book, rects)
+        worker_idle = (
+            not book.distrusted
+            and book.worker.is_idle_for((state, book.version))
+        )
+        if not resolved and not worker_idle:
+            if time.monotonic() >= deadline:
+                _raise_pending(book, pending_message)
+            return None
+    use_main_store = (
+        book.worker is not None
+        and book.store is not None
+        and book.store.schema == "main"
+        and not book.distrusted
+    )
+    session_snap = book.session.snapshot_for_consumer() if use_main_store else None
+    unserved_snap = frozenset(book.unserved) if use_main_store else frozenset()
+    return session_snap, unserved_snap, use_main_store, state, worker_idle
+
+
+def _copy_off_lock(book, pin, copy_to, copying, size, tries, deadline, cancel_event):
+    """Pin the workbook in one short look under its lock, copy it without the lock, and open the copy.
+
+    Others can edit the workbook meanwhile. Return ``(pinned, copy)``, or ``(None, None)`` while the results that it needs are still
+    calculated. Raise Moved when anything was written to the file. This session stores no results during a copy, but others can."""
+    opened = state = None
+
+    def check():
+        _check_cancel(cancel_event)
+        if time.monotonic() > copying.deadline:
+            raise EngineError("TIMEOUT", "The private copy took too long", 409)
+
+    try:
+        with closing(sqlite3.connect(book.path.as_uri() + "?mode=ro", uri=True, isolation_level=None, timeout=1)) as source:
+            with _consumer_lock(book, cancel_event):
+                # This also puts the file in order if a program died while it wrote.
+                book.refresh(deadline=max(deadline, time.monotonic() + 2))
+                # Before the look: whatever is read from here on belongs to the file as it is now.
+                version = source.execute("PRAGMA data_version").fetchone()[0]
+                pinned = pin()
+                if pinned is None:
+                    return None, None
+                state = pinned[3]
+                book.copied_states.append(state)
+            source.execute("PRAGMA busy_timeout=0")
+            with copying:
+                try:
+                    _remove_copy(copy_to)
+                    _reserve_destination(Path(copy_to))
+                    with closing(sqlite3.connect(copy_to)) as target:
+                        copy_pages(source, target, version, check)
+                    book.verify_file()
+                    # Opening validates the copy and checks its integrity.
+                    opened = Workbook(copy_to, readonly=True, cancel_event=cancel_event, store=False,
+                                      opening_deadline=copying.deadline)
+                    # Saves a lock and unlock for every row. It is not protection: the header read in
+                    # _remember_marks drops the OS lock on macOS and Linux, and SQLite does not ask
+                    # for it again. Only this connection opens the copy. Never set this on book.db.
+                    opened.db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchall()
+                    opened._remember_marks()
+                except EngineError as error:
+                    if error.body["code"] != "TIMEOUT" or time.monotonic() <= copying.deadline:
+                        raise
+                    took = copying.took + time.monotonic() - copying.started
+                    raise copy_timeout(size, took, tries) from error
+        return pinned, opened
+    except BaseException as error:
+        if opened is not None:  # Windows cannot delete an open file.
+            with suppress(Exception):  # Keep the first error.
+                opened.close()
+        _remove_copy(copy_to)
+        if left_by_a_dead_writer(error) and not book.readonly:
+            raise Moved from error
+        raise
+    finally:
+        if state is not None:
+            book.copied_states.remove(state)
+
+
 @contextmanager
 def wait_before_readonly_snapshot(
     book,
@@ -445,84 +537,48 @@ def wait_before_readonly_snapshot(
 ):
     """Wait off-lock for ``scope`` before pinning a read-only ``Workbook`` snapshot (or native copy).
 
-    Yields ``(snapshot, session_snap, unserved_snap, use_main_store, state, worker_idle)``.
+    Yields ``(snapshot, session_snap, unserved_snap, use_main_store, state, worker_idle)``. With ``copy_to`` the workbook is copied
+    without its lock, and the copy has a time limit of its own, by the size of the file. ``deadline`` does not count that time;
+    ``snapshot.copy_seconds`` says how long it was.
     """
     snapshot = None
-    while True:
-        _wait_off_lock(
-            book,
-            scope,
-            deadline=deadline,
+    tries = 1
+    if copy_to is not None:
+        book.verify_file()
+        size = book.path.stat().st_size
+        copying = Clock(copy_limit(size))
+    while snapshot is None:
+        waiting = dict(
+            deadline=deadline if copy_to is None else deadline + copying.took,
             expected_state=expected_state,
-            cancel_event=cancel_event,
             stale_message=stale_message,
             pending_message=pending_message,
         )
+        _wait_off_lock(book, scope, cancel_event=cancel_event, **waiting)
         hook = getattr(book, "_before_pin_hook", None)
         if hook is not None:
             hook()
         _check_cancel(cancel_event)
 
-        retry = False
-        with _consumer_lock(book, cancel_event):
-            book.refresh(deadline=max(deadline, time.monotonic() + 2))
-            if expected_state is not None and book.state() != expected_state:
-                raise EngineError("STALE_STATE", stale_message or "Workbook changed; refresh and try again", 409)
-            rects = scope(book) if callable(scope) else scope
-            worker_idle = False
-            if book.worker is not None:
-                resolved = scope_resolved_locked(book, rects)
-                worker_idle = (
-                    not book.distrusted
-                    and book.worker.is_idle_for((book.state(), book.version))
-                )
-                if not resolved and not worker_idle:
-                    if time.monotonic() >= deadline:
-                        _raise_pending(book, pending_message)
-                    retry = True
-            if not retry:
-                state = book.state()
-                use_main_store = (
-                    book.worker is not None
-                    and book.store is not None
-                    and book.store.schema == "main"
-                    and not book.distrusted
-                )
-                session_snap = book.session.snapshot_for_consumer() if use_main_store else None
-                unserved_snap = frozenset(book.unserved) if use_main_store else frozenset()
-                if copy_to is not None:
-                    Path(copy_to).unlink(missing_ok=True)
-                    try:
-                        book.snapshot(copy_to, cancel_event=cancel_event)
-                        book.refresh(deadline=max(deadline, time.monotonic() + 2))
-                        if expected_state is not None and book.state() != expected_state:
-                            raise EngineError("STALE_STATE", stale_message or "Workbook changed during snapshot", 409)
-                        if book.state() != state:
-                            _remove_copy(copy_to)
-                            if time.monotonic() >= deadline:
-                                _raise_pending(book, pending_message)
-                            retry = True
-                        else:
-                            snapshot = Workbook(copy_to, readonly=True, cancel_event=cancel_event, store=False)
-                            # Saves a lock and unlock for every row. It is not protection: the header read in
-                            # _remember_marks drops the OS lock on macOS and Linux, and SQLite does not ask
-                            # for it again. Only this connection opens the copy. Never set this on book.db.
-                            snapshot.db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchall()
-                            snapshot._remember_marks()
-                    except BaseException:
-                        if snapshot is not None:  # Windows cannot delete an open file.
-                            with suppress(Exception):  # Keep the first error.
-                                snapshot.close()
-                            snapshot = None
-                        _remove_copy(copy_to)
-                        raise
-                else:
+        def pin():
+            return _pin_locked(book, scope, **waiting)
+
+        if copy_to is not None:
+            try:
+                pinned, snapshot = _copy_off_lock(book, pin, copy_to, copying, size, tries, waiting["deadline"], cancel_event)
+            except Moved:  # Mostly the state is another one now, and the next look says so.
+                tries += 1
+                continue
+            if snapshot is not None:
+                snapshot.copy_seconds = copying.took
+        else:
+            with _consumer_lock(book, cancel_event):
+                pinned = pin()
+                if pinned is not None:
                     snapshot = Workbook(book.path, readonly=True, cancel_event=cancel_event, store=False)
                     snapshot._remember_marks()
-        if retry:
-            continue
-        break
 
+    session_snap, unserved_snap, use_main_store, state, worker_idle = pinned
     try:
         yield snapshot, session_snap, unserved_snap, use_main_store, state, worker_idle
     finally:

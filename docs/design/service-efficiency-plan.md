@@ -102,7 +102,7 @@ No limit for memory or edits was exceeded in a run that finished, and no tool ne
 
 - **`qualify_m3_m5.py` stopped in 3 of 13 runs** with the new code, and in none of 11 with the old. Two of the three are runs of the table, the third was a repeat under extra load, in a copy with one added line for a trace. A list job makes a private copy of the workbook, and copy and check have 5 seconds. The trace showed that this limit was passed. The first two had the same message and were not traced.
   The code of copy and check did not change. For the workbook of 335 MB it takes 10.7 to 12.0 billion instructions with both versions. They took 1.1 to 4.6 s, depending on what else the Mac did, and such a job can fail. In eight alternating samples of each version in the real service, the CPU time was the same, a median of 1.3 s.
-  By the clock the new code took longer there, a median of 2.5 s, before 1.5 s. We found no cause in the code, and the Mac was busy. So the limit is tight for such a workbook.
+  By the clock the new code took longer there, a median of 2.5 s, before 1.5 s. We found no cause in the code, and the Mac was busy. So the limit is tight for such a workbook. [Since January 2, 2027](implementation-status.md#january-2-2027-list-jobs-on-large-workbooks) it grows with the file.
 - **`qualify_calculation.py` stopped in the third run** with the new code. After a direct edit in the closed file, the check of the stored results did not end in time when the workbook was opened, so they were calculated again.
   In the two complete runs this opening took 5.0 and 5.2 s, before 3.3 and 3.2 s. The target of stage 5 is 5 s, so it was missed. In the order of the tool, seven further runs of each version gave two failures each. Another of the seven new runs took 5.3 s. The longest complete one with the old code took 4.0 s.
   A complete opening takes 38 billion instructions with both versions. So the limit is tight on a busy Mac, and the new code does not do more work.
@@ -133,7 +133,7 @@ Tried or considered, and left out for stability:
 
 - **One calculator for a whole batch.** It saved another 14% but gave a wrong value next to a spilled array (10 instead of 12) and broke the input limit of single formulas. Each formula keeps its own calculator.
 - **A read transaction around a whole batch.** A slow formula could then block an edit.
-- **Skipping the second check of a private copy.** It costs 0.2 s for 113 MiB and catches a damaged copy.
+- **Skipping the second check of a private copy.** It costs 0.2 s for 113 MiB and catches a damaged copy. Since January 2, 2027 this is the only check of the copy of a list job: both did the same, and the first needed the workbook locked.
 
 ## Global constraints
 

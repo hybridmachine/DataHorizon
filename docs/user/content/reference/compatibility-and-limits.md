@@ -73,6 +73,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | **Charts** | 64 charts per **workbook** (not per import); 64 series per chart; 1,000 slices per pie chart; 64 × 48 to 4,096 × 4,096 pixels; 30 seconds to resolve or render |
 | **Python code** | Up to 16 modules, 32 macros per module, 32 parameters per macro, 128 KiB of source per module, 2 MiB of code in total; 16 event rules; 2 seconds per macro or rule run; 128 KiB of macro arguments; 4,096 cells per `ctx.values()` call |
 | **SQL queries** | SQL text up to 64 KiB; up to 64 `:name` parameters; results up to 100,000 rows, 1,000,000 values, and a 64 MiB result spool; the private copy of the workbook may take 10 seconds, plus one for each 10 MB of the file |
+| **Jobs that list or search cells** | Up to 100,000 cells and a 64 MiB result spool per operation job; the private copy of the workbook may take 10 seconds, plus one for each 10 MB of the file, and the rest of the job 60 seconds; the job stops with `STALE_STATE` if the workbook changes during the copy |
 | **Table and query export** | Up to 10,000 values (including headers) and 4 MiB per export |
 | **Save a copy** | The whole copy and its validation must finish within 5 seconds, or it fails with `TIMEOUT`. Copy large closed workbooks with your file manager instead. |
 | **Inline JSON requests** | 4 MiB per request; use the staged upload and export jobs for whole XLSX/ODS workbooks |

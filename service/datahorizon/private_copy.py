@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy a workbook into a private file without holding it, for queries and list jobs.
+
+SQLite holds the workbook for one step at a time, so whoever edits it waits for a few milliseconds at most. What was copied counts
+only when nobody wrote anything from before the first look at the workbook until after the last step."""
+import math
+import sqlite3
+import time
+from .engine import EngineError
+
+# A copy may take a fixed time, and more for a larger workbook: one second for each COPY_RATE bytes. That is about what a slow USB
+# drive writes. A disk that is slower than this gives an error instead of a job that seems to hang.
+COPY_SECONDS=10
+COPY_RATE=10_000_000
+COPY_PAGES=256  # SQLite holds the workbook for one step of this many pages, a few milliseconds. Whoever writes waits that long.
+
+
+def copy_limit(size):
+    """Return how many seconds the copy of a workbook with this many bytes may take."""
+    return COPY_SECONDS+size/COPY_RATE
+
+
+class Moved(Exception):
+    """Something was written to the workbook, or its results changed, during a copy."""
+
+
+class Clock:
+    """What one kind of work may take, however often a copy starts again."""
+    def __init__(self,seconds,bound=math.inf):self.left=seconds;self.bound=bound;self.deadline=math.inf;self.took=0
+    def __enter__(self):self.started=time.monotonic();self.deadline=min(self.started+self.left-self.took,self.bound);return self
+    def __exit__(self,*_):self.took+=time.monotonic()-self.started;self.deadline=math.inf
+
+
+def _busy(error):
+    return getattr(error,'sqlite_errorcode',0)&255 in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED)
+
+
+def left_by_a_dead_writer(error):
+    """A program died while it wrote. Only a connection that can write puts the file in order."""
+    return getattr(error,'sqlite_errorcode',0)==sqlite3.SQLITE_READONLY_ROLLBACK
+
+
+def written(source,check):
+    """Return a number that is another one after every change that anyone else wrote to the file of this connection."""
+    while True:
+        check()
+        try:return source.execute('PRAGMA data_version').fetchall()[0][0]
+        except sqlite3.OperationalError as error:
+            if not _busy(error):raise
+        time.sleep(.001)  # Someone is writing at this moment.
+
+
+def copy_pages(source,target,version,check,pages=COPY_PAGES):
+    """Copy the file of ``source``, which ``written`` gave this version, step by step. Raise Moved after any write by others."""
+    def progress(status,*_):
+        check()
+        if status not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and written(source,check)!=version:raise Moved
+    # Nobody needs this file after a crash.
+    target.execute('PRAGMA synchronous=OFF');target.execute('PRAGMA journal_mode=OFF').fetchall()
+    source.backup(target,pages=pages,progress=progress,sleep=.001)
+    if written(source,check)!=version:raise Moved
+
+
+def copy_timeout(size,took,tries):
+    """Return the error for a copy that took too long, or that started too often."""
+    if tries>2:return EngineError('TIMEOUT',f'The results in the workbook changed {tries-1} times while DataHorizon copied it. DataHorizon stopped after {took:.0f} s. Try again when the changes pause',409)
+    return EngineError('TIMEOUT',f'Copying the workbook ({size/1e6:,.1f} MB) took too long. DataHorizon stopped after {took:.0f} s. Try again when the computer or the disk is less busy',409,workbook_bytes=size,copy_seconds=round(took,1))
